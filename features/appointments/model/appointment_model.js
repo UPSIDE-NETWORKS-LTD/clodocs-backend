@@ -29,6 +29,9 @@ const appointmentSchema = new mongoose.Schema({
     clodocsID: {
       type: String,
     },
+    patientID: {
+      type: String,
+    },
     firstName: {
       type: String,
     },

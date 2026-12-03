@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   findAppointmentConflict,
+  getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
   isAppointmentWithinAvailability,
@@ -151,5 +152,31 @@ test("detects overlapping appointment intervals with different slot lengths", as
       durationMinutes: 15,
     }),
     null
+  );
+});
+
+test("marks reserved and overlapping doctor slots as taken", () => {
+  const slots = getDoctorAppointmentSlots(
+    mondaySchedule,
+    [
+      {
+        date: new Date("2026-12-14T10:15:00.000Z"),
+        durationMinutes: 30,
+      },
+    ],
+    {
+      from: new Date("2026-12-14T08:00:00.000Z"),
+      now: new Date("2026-12-14T08:00:00.000Z"),
+      days: 1,
+    }
+  );
+
+  assert.deepEqual(
+    slots.map(({ date, taken }) => [date.toISOString(), taken]),
+    [
+      ["2026-12-14T09:00:00.000Z", false],
+      ["2026-12-14T10:00:00.000Z", true],
+      ["2026-12-14T11:00:00.000Z", false],
+    ]
   );
 });

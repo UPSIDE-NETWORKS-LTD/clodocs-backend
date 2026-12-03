@@ -8,6 +8,7 @@ const Wallet = require("../../payment/model/wallet_model");
 const paymentController = require("../../payment/controller/payment_controller");
 const {
   findAppointmentConflict,
+  getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
   getAppointmentReservationKey,
@@ -158,6 +159,7 @@ const bookAppointment = async (req, res) => {
       appointmentID,
       patient: {
         clodocsID: patient.clodocsID,
+        patientID: patient.patientID,
         firstName: isBookingForSelf ? patient.firstName : fullName,
         lastName: isBookingForSelf ? patient.lastName : "",
         otherNames: isBookingForSelf ? patient.otherNames : "",
@@ -443,7 +445,7 @@ const patientUpcomingAppointments = async (req, res) => {
     } else {
       const appointments = await AppointmentModel.find({
         "patient.clodocsID": patient.clodocsID,
-        status: "upcoming",
+        status: { $in: ["upcoming", "pending_payment"] },
       });
       res.status(200).json({
         title: "Success",
@@ -564,7 +566,7 @@ const allDoctorsUpcomingAppointment = async (req, res) => {
     } else {
       const appointments = await AppointmentModel.find({
         "doctor.clodocsID": doctor.clodocsID,
-        status: "upcoming",
+        status: { $in: ["upcoming", "pending_payment"] },
       });
 
       res.status(200).json({
@@ -913,6 +915,73 @@ const trackAppointment = async (req, res) => {
 
 cron.schedule("* * * * * *", sendAppointmentReminders);
 
+const getDoctorAppointmentSlotsForPatient = async (req, res) => {
+  try {
+    const doctorID = String(req.params.doctorID || "").trim();
+    const from = req.query.from
+      ? new Date(String(req.query.from))
+      : new Date();
+    const days = req.query.days == null ? 22 : Number(req.query.days);
+    if (
+      !doctorID ||
+      Number.isNaN(from.getTime()) ||
+      !Number.isInteger(days) ||
+      days < 1 ||
+      days > 60
+    ) {
+      return res.status(400).json({
+        title: "Invalid Input",
+        message: "A valid doctorID, from date, and days (1-60) are required.",
+      });
+    }
+
+    const doctor = await DoctorModel.findOne({
+      clodocsID: doctorID,
+      isApproved: true,
+    });
+    if (!doctor) {
+      return res.status(404).json({
+        title: "Doctor Not Found",
+        message: "The doctor is unavailable for appointments.",
+      });
+    }
+
+    const until = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+    const reservations = doctor.isOnLeave
+      ? []
+      : await AppointmentModel.find({
+          "doctor.clodocsID": doctor.clodocsID,
+          status: { $in: ["upcoming", "pending_payment"] },
+          date: {
+            $gte: new Date(from.getTime() - 60 * 60 * 1000),
+            $lt: until,
+          },
+        }).select("date durationMinutes");
+    const slots = doctor.isOnLeave
+      ? []
+      : getDoctorAppointmentSlots(
+          doctor.daysAndTimeOfConsultation,
+          reservations,
+          { from, days, now: new Date() }
+        );
+
+    return res.status(200).json({
+      title: "Success",
+      slots: slots.map((slot) => ({
+        date: slot.date,
+        durationMinutes: slot.durationMinutes,
+        taken: slot.taken,
+      })),
+    });
+  } catch (error) {
+    console.error("Unable to load appointment slots:", error);
+    return res.status(500).json({
+      title: "Server Error",
+      message: "Unable to load appointment slots.",
+    });
+  }
+};
+
 const setDoctorsAvailability = async (req, res) => {
   try {
     const { daysAndTimeOfConsultation, serviceFee } = req.body;
@@ -1191,6 +1260,7 @@ module.exports = {
   trackAppointment,
   patientMissedAppointments,
   setDoctorsAvailability,
+  getDoctorAppointmentSlotsForPatient,
   getDoctorAvailability,
   rescheduleAppointmentByDoctor,
 };

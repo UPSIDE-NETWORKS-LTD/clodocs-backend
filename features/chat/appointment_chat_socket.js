@@ -5,6 +5,7 @@ const {
   AppointmentChatMessage,
 } = require("./appointment_chat_model");
 const {
+  closeAppointmentChatRoom,
   ensureChatRoom,
   findParticipantAppointment,
   getChatWindow,
@@ -52,7 +53,22 @@ const initializeAppointmentChat = (io) => {
   io.on("connection", (socket) => {
     socket.data.joinedAppointments = new Set();
     socket.data.chatStartTimers = new Map();
+    socket.data.chatEndTimers = new Map();
     const user = socket.data.chatUser;
+
+    const closeChatWindow = async (appointmentID, endsAt) => {
+      await closeAppointmentChatRoom(appointmentID);
+      const roomName = `appointment:${appointmentID}`;
+      io.to(roomName).emit("appointment:chat_closed", {
+        appointmentID,
+        endsAt,
+      });
+      await io.in(roomName).socketsLeave(roomName);
+      socket.data.joinedAppointments.delete(appointmentID);
+      const endTimer = socket.data.chatEndTimers.get(appointmentID);
+      if (endTimer) clearTimeout(endTimer);
+      socket.data.chatEndTimers.delete(appointmentID);
+    };
 
     const scheduleChatAvailableNotice = (appointmentID, startsAt) => {
       const previousTimer = socket.data.chatStartTimers.get(appointmentID);
@@ -71,6 +87,11 @@ const initializeAppointmentChat = (io) => {
           const remaining = startsAt.getTime() - Date.now();
           if (remaining > 0) {
             scheduleChatAvailableNotice(appointmentID, startsAt);
+            scheduleChatClosedNotice(appointmentID, endsAt);
+            return;
+          }
+          if (Date.now() >= endsAt.getTime()) {
+            await closeChatWindow(appointmentID, endsAt);
             return;
           }
           if (!isChatOpen(appointment)) return;
@@ -82,6 +103,7 @@ const initializeAppointmentChat = (io) => {
           const roomName = `appointment:${appointmentID}`;
           await socket.join(roomName);
           socket.data.joinedAppointments.add(appointmentID);
+          scheduleChatClosedNotice(appointmentID, endsAt);
           socket.data.chatStartTimers.delete(appointmentID);
           socket.emit("appointment:chat_available", {
             roomID: room.roomID,
@@ -98,6 +120,44 @@ const initializeAppointmentChat = (io) => {
         }
       }, Math.min(2147483647, Math.max(0, startsAt.getTime() - Date.now())));
       socket.data.chatStartTimers.set(appointmentID, timer);
+    };
+
+    const scheduleChatClosedNotice = (appointmentID, endsAt) => {
+      const previousTimer = socket.data.chatEndTimers.get(appointmentID);
+      if (previousTimer) clearTimeout(previousTimer);
+
+      const timer = setTimeout(async () => {
+        socket.data.chatEndTimers.delete(appointmentID);
+        try {
+          const appointment = await findParticipantAppointment(
+            appointmentID,
+            user
+          );
+          if (!appointment || appointment.status !== "upcoming") {
+            await closeChatWindow(appointmentID, endsAt);
+            return;
+          }
+
+          const { startsAt, endsAt: currentEndsAt } = getChatWindow(appointment);
+          if (Date.now() < startsAt.getTime()) {
+            scheduleChatAvailableNotice(appointmentID, startsAt);
+            scheduleChatClosedNotice(appointmentID, currentEndsAt);
+            return;
+          }
+          if (Date.now() < currentEndsAt.getTime()) {
+            scheduleChatClosedNotice(appointmentID, currentEndsAt);
+            return;
+          }
+          await closeChatWindow(appointmentID, currentEndsAt);
+        } catch (error) {
+          console.error("Unable to close appointment chat:", error.message);
+          socket.emit("appointment:error", {
+            code: "CHAT_CLOSE_FAILED",
+            message: "Unable to close the appointment chat.",
+          });
+        }
+      }, Math.min(2147483647, Math.max(0, endsAt.getTime() - Date.now())));
+      socket.data.chatEndTimers.set(appointmentID, timer);
     };
 
     socket.on("appointment:watch", async (payload = {}, acknowledge) => {
@@ -126,6 +186,7 @@ const initializeAppointmentChat = (io) => {
         }
         const { startsAt, endsAt } = getChatWindow(appointment);
         if (Date.now() >= endsAt.getTime()) {
+          await closeChatWindow(appointmentID, endsAt);
           return fail(
             socket,
             acknowledge,
@@ -136,6 +197,7 @@ const initializeAppointmentChat = (io) => {
         if (Date.now() < startsAt.getTime()) {
           await socket.join(`appointment:waiting:${appointmentID}`);
           scheduleChatAvailableNotice(appointmentID, startsAt);
+          scheduleChatClosedNotice(appointmentID, endsAt);
           if (typeof acknowledge === "function") {
             acknowledge({ success: true, available: false, startsAt, endsAt });
           }
@@ -147,6 +209,7 @@ const initializeAppointmentChat = (io) => {
         await room.save();
         await socket.join(`appointment:${appointmentID}`);
         socket.data.joinedAppointments.add(appointmentID);
+        scheduleChatClosedNotice(appointmentID, endsAt);
         if (typeof acknowledge === "function") {
           acknowledge({
             success: true,
@@ -196,6 +259,9 @@ const initializeAppointmentChat = (io) => {
         }
         if (!isChatOpen(appointment)) {
           const { startsAt, endsAt } = getChatWindow(appointment);
+          if (Date.now() >= endsAt.getTime()) {
+            await closeChatWindow(appointmentID, endsAt);
+          }
           return fail(
             socket,
             acknowledge,
@@ -215,6 +281,7 @@ const initializeAppointmentChat = (io) => {
         const roomName = `appointment:${appointment.appointmentID}`;
         await socket.join(roomName);
         socket.data.joinedAppointments.add(appointment.appointmentID);
+        scheduleChatClosedNotice(appointment.appointmentID, room.endsAt);
         if (typeof acknowledge === "function") {
           acknowledge({
             success: true,
@@ -287,6 +354,12 @@ const initializeAppointmentChat = (io) => {
         if (!isChatOpen(appointment)) {
           socket.data.joinedAppointments.delete(appointmentID);
           await socket.leave(`appointment:${appointmentID}`);
+          const { endsAt } = appointment
+            ? getChatWindow(appointment)
+            : { endsAt: new Date() };
+          if (appointment && Date.now() >= endsAt.getTime()) {
+            await closeChatWindow(appointmentID, endsAt);
+          }
           return fail(
             socket,
             acknowledge,
@@ -347,6 +420,12 @@ const initializeAppointmentChat = (io) => {
         if (!isChatOpen(appointment)) {
           socket.data.joinedAppointments.delete(appointmentID);
           await socket.leave(`appointment:${appointmentID}`);
+          const { endsAt } = appointment
+            ? getChatWindow(appointment)
+            : { endsAt: new Date() };
+          if (appointment && Date.now() >= endsAt.getTime()) {
+            await closeChatWindow(appointmentID, endsAt);
+          }
           return;
         }
         socket.to(`appointment:${appointmentID}`).emit("appointment:typing", {

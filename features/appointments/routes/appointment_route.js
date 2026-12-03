@@ -58,6 +58,12 @@ route.post(
 );
 
 route.get(
+  "/doctors/:doctorID/slots",
+  patientAccessTokenValidator,
+  appointmentController.getDoctorAppointmentSlotsForPatient
+);
+
+route.get(
   "/doctors-appointments/upcoming",
   doctorAccessTokenValidator,
   appointmentController.allDoctorsUpcomingAppointment

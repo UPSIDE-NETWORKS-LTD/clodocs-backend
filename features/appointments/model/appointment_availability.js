@@ -39,6 +39,99 @@ const generateAppointmentSlots = (open, close, slotDurationMinutes) => {
   return slots;
 };
 
+const getDoctorAppointmentSlots = (
+  availability,
+  reservations,
+  { from = new Date(), days = 22, now = new Date() } = {}
+) => {
+  if (!Array.isArray(availability) || !Array.isArray(reservations)) return [];
+
+  const dayMilliseconds = 24 * 60 * 60 * 1000;
+  const firstDay = Date.UTC(
+    from.getUTCFullYear(),
+    from.getUTCMonth(),
+    from.getUTCDate()
+  );
+  const finalDay = firstDay + days * dayMilliseconds;
+  const slots = [];
+
+  for (let offset = 0; offset < days; offset += 1) {
+    const dayStart = firstDay + offset * dayMilliseconds;
+    const day = new Date(dayStart).getUTCDay();
+    const dayName = WEEKDAYS[day];
+
+    for (const entry of availability) {
+      if (!entry || !entry.day) continue;
+      const normalizedDay = String(entry.day).trim().toLowerCase();
+      if (
+        normalizedDay !== dayName &&
+        normalizedDay !== dayName.slice(0, 3) &&
+        normalizedDay !== String(day)
+      ) {
+        continue;
+      }
+
+      const open = new Date(entry.open);
+      if (Number.isNaN(open.getTime())) continue;
+      const anchorDay = Date.UTC(
+        open.getUTCFullYear(),
+        open.getUTCMonth(),
+        open.getUTCDate()
+      );
+      const storedSlots = Array.isArray(entry.slots) ? entry.slots : [];
+      const baseSlots = storedSlots.length
+        ? storedSlots.map((slot) => new Date(slot))
+        : generateAppointmentSlots(
+            open,
+            entry.close,
+            Number(entry.slotDurationMinutes) || 60
+          );
+
+      for (const baseSlot of baseSlots) {
+        if (Number.isNaN(baseSlot.getTime())) continue;
+        const slotDayOffset = Math.floor(
+          (Date.UTC(
+            baseSlot.getUTCFullYear(),
+            baseSlot.getUTCMonth(),
+            baseSlot.getUTCDate()
+          ) -
+            anchorDay) /
+            dayMilliseconds
+        );
+        const appointmentDate = new Date(
+          dayStart +
+            slotDayOffset * dayMilliseconds +
+            getTimeSinceMidnight(baseSlot)
+        );
+        const durationMinutes =
+          Number(entry.slotDurationMinutes) ||
+          getAppointmentDurationMinutes(appointmentDate, [entry]);
+        const start = appointmentDate.getTime();
+        const end = start + durationMinutes * 60 * 1000;
+        if (
+          start <= now.getTime() ||
+          start < from.getTime() ||
+          start >= finalDay
+        ) {
+          continue;
+        }
+
+        const taken = reservations.some((reservation) => {
+          const reservationStart = new Date(reservation.date).getTime();
+          const reservationDuration =
+            Number(reservation.durationMinutes) || 60;
+          const reservationEnd =
+            reservationStart + reservationDuration * 60 * 1000;
+          return reservationStart < end && reservationEnd > start;
+        });
+        slots.push({ date: appointmentDate, durationMinutes, taken });
+      }
+    }
+  }
+
+  return slots.sort((left, right) => left.date - right.date);
+};
+
 const parseRequestedAppointmentDate = (requestedDate, requestedTime) => {
   const date = new Date(requestedDate);
   if (Number.isNaN(date.getTime())) return null;
@@ -242,6 +335,7 @@ const findAppointmentConflict = async (
 
 module.exports = {
   findAppointmentConflict,
+  getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
   getAppointmentReservationKey,
