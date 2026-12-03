@@ -2,9 +2,11 @@
 
 ## Configuration
 
+- The server listens on port `1200` by default; set `PORT_NUMBER` to override it.
 - Set `LIVE_DATABASE_URL` or `DATABASE_URL`; the server connects to MongoDB before listening and fails startup if the connection fails.
 - Set `GOOGLE_CLIENT_ID` to the OAuth client ID used by the web or mobile client; multiple IDs may be comma-separated.
 - Set `CORS_ORIGINS` to a comma-separated list of trusted frontend origins. It defaults to `https://clodocs.com`.
+- HTTP and Socket.IO requests from localhost development origins are also allowed.
 - Keep `PATIENT_ACCESS_SECRET_KEY` and `ACCESS_TOKEN_SECRET_KEY` configured for the existing patient and doctor token flows.
 
 Google registration and login accept a Google ID token in `idToken` (or `credential`) and verify it against Google's token-info endpoint. Use separate role routes:

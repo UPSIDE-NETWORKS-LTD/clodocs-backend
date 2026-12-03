@@ -493,7 +493,7 @@ const sendForgotPasswordVerificationOTP = async (req, res) => {
       Mailer.sendEmail(
         email,
         "Reset Password OTP",
-        `Hello ${isRegisteredEmail.firstName.trim()} ${isRegisteredEmail.lastName.trim()} ${isRegisteredEmail.otherNames.trim()}, here is your Clodocs forgot password OTP verification code \"${verificationCode}\"`
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs forgot password OTP verification code \"${verificationCode}\"`
       );
       res.status(200).json({
         title: "OTP Sent",
@@ -513,6 +513,18 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
     const patient = await PatientModel.findOne({ email: email });
+    if (!patient) {
+      return res.status(404).json({
+        title: "Email Does Not Exist",
+        message: "The email you provided does not exist.",
+      });
+    }
+    if (typeof newPassword !== "string" || newPassword.length < 8) {
+      return res.status(400).json({
+        title: "Invalid Password",
+        message: "A password of at least 8 characters is required.",
+      });
+    }
     if (patient.otpCode !== otp) {
       res.status(400).json({
         title: "Invalid OTP",
@@ -520,7 +532,7 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
           "The OTP you provided is does not match the one we sent you, please check your email and try again",
       });
     } else {
-      if (patient.otpExpires < Date.now()) {
+      if (!patient.otpExpires || patient.otpExpires < Date.now()) {
         res.status(400).json({
           title: "Expired OTP",
           message:
@@ -548,7 +560,7 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
           Mailer.sendEmail(
             patient.email,
             "Maryam From Clodocs",
-            `Dear ${firstName.trim()} ${lastName.trim()} ${otherNames.trim()},
+            `Dear ${(patient.firstName || "").trim()} ${(patient.lastName || "").trim()} ${(patient.otherNames || "").trim()},
             You have successfully changed your account password.
             You recently forgot what your account password is and then decided to apply for a forgot password option and with this option you successfully changed your password and is set for all your account login both on the mobile app and accross the web too.
             Want to prevent issues like this?
@@ -583,11 +595,13 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
 const sendEmailVerificationOTP = async (req, res) => {
   try {
     const { email } = req.body;
-    const isRegisteredEmail = await PatientModel.findOne({ email: email });
-    if (!isRegisteredEmail) {
-      res.status(400).json({
-        title: "Email Does Not Exist",
-        message: "The email you provided does not exist",
+    const isRegisteredEmail = await PatientModel.findOne({
+      clodocsID: req.patient.clodocsID,
+    });
+    if (!isRegisteredEmail || email !== isRegisteredEmail.email) {
+      return res.status(400).json({
+        title: "Email Does Not Match",
+        message: "You can only verify the email on your patient account.",
       });
     } else {
       const verificationCode = Math.floor(
@@ -602,9 +616,9 @@ const sendEmailVerificationOTP = async (req, res) => {
       Mailer.sendEmail(
         email,
         "Verify Email Address",
-        `Hello ${isRegisteredEmail.firstName.trim()} ${isRegisteredEmail.lastName.trim()} ${isRegisteredEmail.otherNames.trim()}, here is your Clodocs email OTP verification code \"${verificationCode}\"`
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs email OTP verification code \"${verificationCode}\"`
       );
-      res.status(200).json({
+      return res.status(200).json({
         title: "OTP Sent",
         message: "A 6 digit OTP code has been sent to your email",
       });
@@ -638,7 +652,7 @@ const emailOTPVerification = async (req, res) => {
               "The OTP you provided is does not match the one we sent you, please check your email and try again",
           });
         } else {
-          if (patient.otpExpires < Date.now()) {
+          if (!patient.otpExpires || patient.otpExpires < Date.now()) {
             res.status(400).json({
               title: "Expired OTP",
               message:

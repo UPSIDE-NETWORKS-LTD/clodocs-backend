@@ -246,11 +246,15 @@ const respondToRescheduleRequest = async (req, res) => {
         });
       }
 
-      const conflict = await Appointment.findOne({
-        appointmentID: { $ne: appointment.appointmentID },
-        "doctor.clodocsID": doctor.clodocsID,
-        date: targetDate,
-        status: { $in: ["upcoming", "pending_payment"] },
+      const durationMinutes = getAppointmentDurationMinutes(
+        targetDate,
+        doctor.daysAndTimeOfConsultation
+      );
+      const conflict = await findAppointmentConflict(Appointment, {
+        doctorID: doctor.clodocsID,
+        appointmentDate: targetDate,
+        durationMinutes,
+        excludeAppointmentID: appointment.appointmentID,
       });
       if (conflict) {
         return res.status(409).json({
@@ -258,11 +262,11 @@ const respondToRescheduleRequest = async (req, res) => {
           message: "The requested appointment slot has already been booked.",
         });
       }
-      const patientConflict = await Appointment.findOne({
-        appointmentID: { $ne: appointment.appointmentID },
-        "patient.clodocsID": appointment.patient.clodocsID,
-        date: targetDate,
-        status: { $in: ["upcoming", "pending_payment"] },
+      const patientConflict = await findAppointmentConflict(Appointment, {
+        patientID: appointment.patient.clodocsID,
+        appointmentDate: targetDate,
+        durationMinutes,
+        excludeAppointmentID: appointment.appointmentID,
       });
       if (patientConflict) {
         return res.status(409).json({

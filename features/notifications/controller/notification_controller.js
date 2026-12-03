@@ -452,38 +452,35 @@ const markPatientNotificationAsRead = async (req, res) => {
       clodocsID: req.patient.clodocsID,
     });
     const { notificationID } = req.body;
-    const notification = await notificationModel.findOne({
-      notificationID: notificationID,
-    });
     if (!patient) {
-      res.status(404).json({
+      return res.status(404).json({
         title: "Patient Login Required",
         message: "You are required to login before you can access this feature",
       });
-    } else {
-      if (!notification) {
-        res.status(404).json({
-          title: "Notification Not Found",
-          message:
-            "The notification you are trying to mark as read doesn't exist, please report this issue to our customer care if you can't still mark it as read",
-        });
-      } else {
-        notification.isRead = true;
-        const markAsRead = await notification.save();
-        if (!markAsRead) {
-          res.status(400).json({
-            title: "Unable To Mark Notification as read",
-            message:
-              "Sorry but we are unable to mark this notification as read",
-          });
-        } else {
-          res.status(200).json({
-            title: "Successfully marked as read",
-            message: "This notification has been successfully marked as read",
-          });
-        }
-      }
     }
+    const notification = await notificationModel.findOne({
+      notificationID,
+      recipient: patient.clodocsID,
+    });
+    if (!notification) {
+      return res.status(404).json({
+        title: "Notification Not Found",
+        message:
+          "The notification you are trying to mark as read does not exist.",
+      });
+    }
+    notification.isRead = true;
+    const markAsRead = await notification.save();
+    if (!markAsRead) {
+      return res.status(400).json({
+        title: "Unable To Mark Notification as read",
+        message: "Sorry but we are unable to mark this notification as read",
+      });
+    }
+    return res.status(200).json({
+      title: "Successfully marked as read",
+      message: "This notification has been successfully marked as read",
+    });
   } catch (e) {
     res.status(500).json({
       title: "Server Error",

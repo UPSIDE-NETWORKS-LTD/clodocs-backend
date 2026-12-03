@@ -6,6 +6,7 @@ const WalletModel = require("../../payment/model/wallet_model");
 const bcrypt = require("bcryptjs");
 const PatientModel = require("../../patients/model/patient_model");
 const DoctorNotificationController = require("../../notifications/controller/notification_controller");
+const Mailer = require("../../../config/mailer_config");
 
 //register new doctor
 const registerDoctor = async (req, res) => {
@@ -664,15 +665,26 @@ const updatePassword = async (req, res) => {
 const searchForValidDoctors = async (req, res) => {
   try {
     const { firstName } = req.query;
-    const regex = new RegExp(firstName, "i");
-    const doctors = await DoctorModel.find({
-      $or: [
+    const searchTerm = typeof firstName === "string" ? firstName.trim() : "";
+    const query = { isApproved: true };
+    if (searchTerm) {
+      const escapedSearchTerm = searchTerm.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+      const regex = new RegExp(escapedSearchTerm, "i");
+      query.$or = [
         { firstName: regex },
         { lastName: regex },
-        { otherName: regex },
+        { otherNames: regex },
         { email: regex },
-      ],
-    }).select("-password -googleId -otpCode -otpExpires");
+        { professionalCategory: regex },
+        { experties: regex },
+      ];
+    }
+    const doctors = await DoctorModel.find(query).select(
+      "-password -googleId -otpCode -otpExpires"
+    );
     res.status(200).json({ doctors });
   } catch (error) {
     res.status(500).json({ doctor: "Server error." });
@@ -682,17 +694,27 @@ const searchForValidDoctors = async (req, res) => {
 const filterDoctors = async (req, res) => {
   try {
     const { filter, value } = req.query;
-    let query = {};
+    const query = { isApproved: true };
     switch (filter) {
       case "gender":
         query.gender = value;
         break;
       case "alphabet":
-        query.$or = [
-          { firstName: new RegExp(value, "i") },
-          { lastName: new RegExp(value, "i") },
-          { otherNames: new RegExp(value, "i") },
-        ];
+        if (typeof value !== "string" || !value.trim()) {
+          return res.status(400).json({
+            title: "Invalid Filter",
+            message: "A search value is required for alphabet filtering.",
+          });
+        }
+        {
+          const escaped = value.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const regex = new RegExp(escaped, "i");
+          query.$or = [
+            { firstName: regex },
+            { lastName: regex },
+            { otherNames: regex },
+          ];
+        }
         break;
       case "age":
         if (value) {
@@ -947,11 +969,11 @@ const sendForgotPasswordVerificationOTP = async (req, res) => {
       isRegisteredEmail.otpExpires = verificationCodeExpires;
       await isRegisteredEmail.save();
 
-      // Mailer.sendEmail(
-      //   email,
-      //   "Verify Email Address",
-      //   `Hello ${isRegisteredEmail.firstName.trim()} ${isRegisteredEmail.lastName.trim()} ${isRegisteredEmail.otherNames.trim()}, here is your Korad email verification code \"${verificationCode}\"`
-      // );
+      await Mailer.sendEmail(
+        email,
+        "Reset Password OTP",
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs password reset code: ${verificationCode}. It expires in 2 minutes.`
+      );
       res.status(200).json({
         title: "OTP Sent",
         message: "A 6 digit OTP code has been sent to your email",
@@ -970,14 +992,26 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
     const doctor = await DoctorModel.findOne({ email: email });
-    if (doctor.resetCode !== otp) {
+    if (!doctor) {
+      return res.status(404).json({
+        title: "Email Does Not Exist",
+        message: "The email you provided does not exist.",
+      });
+    }
+    if (typeof newPassword !== "string" || newPassword.length < 8) {
+      return res.status(400).json({
+        title: "Invalid Password",
+        message: "A password of at least 8 characters is required.",
+      });
+    }
+    if (doctor.otpCode !== otp) {
       res.status(400).json({
         title: "Invalid OTP",
         message:
           "The OTP you provided is does not match the one we sent you, please check your email and try again",
       });
     } else {
-      if (doctor.resetExpires < Date.now()) {
+      if (!doctor.otpExpires || doctor.otpExpires < Date.now()) {
         res.status(400).json({
           title: "Expired OTP",
           message:
@@ -989,7 +1023,7 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
         doctor.password = encryptPassword;
         doctor.otpCode = undefined;
         doctor.otpExpires = undefined;
-        const updatePassword = await patient.save();
+        const updatePassword = await doctor.save();
         if (updatePassword) {
           res.status(200).json({
             title: "Password Chaneged Successfully",
@@ -1018,11 +1052,13 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
 const sendEmailVerificationOTP = async (req, res) => {
   try {
     const { email } = req.body;
-    const isRegisteredEmail = await DoctorModel.findOne({ email: email });
-    if (!isRegisteredEmail) {
-      res.status(400).json({
-        title: "Email Does Not Exist",
-        message: "The email you provided does not exist",
+    const isRegisteredEmail = await DoctorModel.findOne({
+      clodocsID: req.doctor.clodocsID,
+    });
+    if (!isRegisteredEmail || email !== isRegisteredEmail.email) {
+      return res.status(400).json({
+        title: "Email Does Not Match",
+        message: "You can only verify the email on your doctor account.",
       });
     } else {
       const verificationCode = Math.floor(
@@ -1035,12 +1071,12 @@ const sendEmailVerificationOTP = async (req, res) => {
       isRegisteredEmail.otpExpires = verificationCodeExpires;
       await isRegisteredEmail.save();
 
-      // Mailer.sendEmail(
-      //   email,
-      //   "Verify Email Address",
-      //   `Hello ${isRegisteredEmail.firstName.trim()} ${isRegisteredEmail.lastName.trim()} ${isRegisteredEmail.otherNames.trim()}, here is your Korad email verification code \"${verificationCode}\"`
-      // );
-      res.status(200).json({
+      await Mailer.sendEmail(
+        email,
+        "Verify Email Address",
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs email verification code: ${verificationCode}. It expires in 2 minutes.`
+      );
+      return res.status(200).json({
         title: "OTP Sent",
         message: "A 6 digit OTP code has been sent to your email",
       });
@@ -1068,14 +1104,14 @@ const emailOTPVerification = async (req, res) => {
     } else {
       if (email === doctor.email) {
         //send OTP to doctor for email verification and then change the is email verified status to true
-        if (doctor.resetCode !== otp) {
+        if (doctor.otpCode !== otp) {
           res.status(400).json({
             title: "Invalid OTP",
             message:
               "The OTP you provided is does not match the one we sent you, please check your email and try again",
           });
         } else {
-          if (doctor.resetExpires < Date.now()) {
+          if (!doctor.otpExpires || doctor.otpExpires < Date.now()) {
             res.status(400).json({
               title: "Expired OTP",
               message:

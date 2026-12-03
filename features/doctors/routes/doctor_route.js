@@ -29,7 +29,11 @@ route.put(
 route.get("/search-doctors", DoctorController.searchForValidDoctors);
 route.get("/filter-doctors", DoctorController.filterDoctors);
 
-route.get("/available-doctors", DoctorController.getAllValidDoctor);
+route.get(
+  "/available-doctors",
+  patientAccessTokenValidator,
+  DoctorController.getAllValidDoctor
+);
 route.get("/available-doctors/all", DoctorController.getAllDoctor);
 route.get(
   "/doctor-by-id/:docID",

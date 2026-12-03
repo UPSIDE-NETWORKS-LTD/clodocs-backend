@@ -24,15 +24,24 @@ const AppointmentModel = require("./features/appointments/model/appointment_mode
 require("dotenv").config();
 
 const app = express();
-const PORT = process.env.PORT_NUMBER || 3500;
+const PORT = process.env.PORT_NUMBER || 1200;
 const allowedOrigins = (process.env.CORS_ORIGINS || "https://clodocs.com")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
+const corsOrigin = (origin, callback) => {
+  const isLocalOrigin =
+    typeof origin === "string" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (!origin || allowedOrigins.includes(origin) || isLocalOrigin) {
+    return callback(null, true);
+  }
+  return callback(new Error("Origin is not allowed by CORS."));
+};
 
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: corsOrigin,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization", "x-access-token"],
     credentials: true,
@@ -61,7 +70,7 @@ app.use("/api/v1/clodocs/api_key", ClobotAPIKeyRoute);
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: allowedOrigins,
+    origin: corsOrigin,
     methods: ["GET", "POST"],
     credentials: true,
   },
