@@ -24,7 +24,7 @@ const AppointmentModel = require("./features/appointments/model/appointment_mode
 require("dotenv").config();
 
 const app = express();
-const PORT = process.env.PORT_NUMBER || 1200;
+const PORT = process.env.PORT || 1200;
 const allowedOrigins = (process.env.CORS_ORIGINS || "https://clodocs.com")
   .split(",")
   .map((origin) => origin.trim())
@@ -80,7 +80,7 @@ initializeAppointmentChat(io);
 databaseConnection()
   .then(async () => {
     await AppointmentModel.createIndexes();
-    server.listen(PORT, () => {
+    server.listen(PORT, "0.0.0.0", () => {
       console.log(`Server is live on PORT: ${PORT}`);
     });
   })
