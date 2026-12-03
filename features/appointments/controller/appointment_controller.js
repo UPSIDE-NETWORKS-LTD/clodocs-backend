@@ -44,7 +44,7 @@ const bookAppointment = async (req, res) => {
       email,
       location,
       charges,
-      paymentMethod, // "BALANCE" or "CARD"
+      paymentMethod = "DEMO",
     } = req.body;
     const isBookingForSelf = isMe !== false;
 
@@ -91,19 +91,22 @@ const bookAppointment = async (req, res) => {
         message: "The selected time is outside the doctor's available slots.",
       });
     }
-    if (!Number.isFinite(Number(charges)) || Number(charges) <= 0) {
+    if (
+      paymentMethod !== "DEMO" &&
+      (!Number.isFinite(Number(charges)) || Number(charges) <= 0)
+    ) {
       return res.status(400).json({
         title: "Invalid Charges",
         message: "A valid appointment charge is required.",
       });
     }
-    if (!["BALANCE", "CARD"].includes(paymentMethod)) {
+    if (!["DEMO", "BALANCE", "CARD"].includes(paymentMethod)) {
       return res.status(400).json({
         title: "Invalid Payment Method",
-        message: "paymentMethod must be BALANCE or CARD.",
+        message: "paymentMethod must be DEMO, BALANCE, or CARD.",
       });
     }
-    const amountInKobo = Math.round(Number(charges) * 100);
+    const amountInKobo = Math.round((Number(charges) || 0) * 100);
 
     const durationMinutes = getAppointmentDurationMinutes(
       appointmentDate,
@@ -192,7 +195,7 @@ const bookAppointment = async (req, res) => {
       illnessDescription,
       pasExperience,
       medicalUploads,
-      status: "pending_payment",
+      status: paymentMethod === "DEMO" ? "upcoming" : "pending_payment",
       paymentAmount: paymentMethod === "CARD" ? amountInKobo : undefined,
       isMe: isBookingForSelf,
       isPhysical,
@@ -201,10 +204,27 @@ const bookAppointment = async (req, res) => {
 
     let transactionData = null;
     let responseTitle = "Appointment Booked";
-    let responseMessage =
-      "You have successfully booked an appointment using your wallet balance.";
+    let responseMessage = "Your appointment has been booked.";
 
-    if (paymentMethod === "BALANCE") {
+    if (paymentMethod === "DEMO") {
+      responseTitle = "Demo Booking Successful";
+      responseMessage =
+        "Your appointment is confirmed. No payment has been collected.";
+      await PatientNotificationController.addPatientNotification({
+        clodocsID: patient.clodocsID,
+        title: "Appointment Scheduled Successfully",
+        message: `You have scheduled an appointment with ${doctor.title} ${doctor.firstName}`,
+        type: "appointmentNotifications",
+        image: doctor.profileImage,
+      });
+      await PatientNotificationController.addDoctorNotification({
+        clodocsID: doctor.clodocsID,
+        title: "New Appointment",
+        message: `${patient.firstName} has booked an appointment with you.`,
+        type: "appointmentNotifications",
+        image: patient.profileImage,
+      });
+    } else if (paymentMethod === "BALANCE") {
       try {
         await patientWallet.withdraw(Number(charges));
       } catch (error) {
