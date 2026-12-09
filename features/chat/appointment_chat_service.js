@@ -65,7 +65,29 @@ const updateChatRoomSchedule = async (appointment) => {
   const { startsAt, endsAt } = getChatWindow(appointment);
   return AppointmentChatRoom.updateOne(
     { appointmentID: appointment.appointmentID },
-    { $set: { startsAt, endsAt, status: "scheduled" } }
+    {
+      $set: {
+        startsAt,
+        endsAt,
+        status: "scheduled",
+        extensionOptionsMinutes: [],
+      },
+    }
+  );
+};
+
+const extendAppointmentChatRoom = async (appointment) => {
+  const { startsAt, endsAt } = getChatWindow(appointment);
+  return AppointmentChatRoom.updateOne(
+    { appointmentID: appointment.appointmentID, status: "awaiting_extension" },
+    {
+      $set: {
+        startsAt,
+        endsAt,
+        status: "open",
+        extensionOptionsMinutes: [],
+      },
+    }
   );
 };
 
@@ -78,6 +100,7 @@ const closeAppointmentChatRoom = async (appointmentID) =>
 module.exports = {
   closeAppointmentChatRoom,
   ensureChatRoom,
+  extendAppointmentChatRoom,
   findParticipantAppointment,
   getChatWindow,
   isChatOpen,

@@ -20,6 +20,9 @@ const pharmacyRouter = require("./features/trades/phamarcy/routes/phamarcy_route
 const drugsRouter = require("./features/trades/drugs/routes/drugs_route");
 const appointmentChatRouter = require("./features/chat/appointment_chat_routes");
 const initializeAppointmentChat = require("./features/chat/appointment_chat_socket");
+const {
+  AppointmentChatMessage,
+} = require("./features/chat/appointment_chat_model");
 const AppointmentModel = require("./features/appointments/model/appointment_model");
 require("dotenv").config();
 
@@ -48,7 +51,7 @@ app.use(
   }),
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "15mb" }));
 
 app.use("/api/v1/clodocs/doctor", doctorRouter);
 app.use("/api/v1/clodocs/patient", patientRouter);
@@ -75,11 +78,15 @@ const io = new Server(server, {
     credentials: true,
   },
 });
+app.set("io", io);
 initializeAppointmentChat(io);
 
 databaseConnection()
   .then(async () => {
-    await AppointmentModel.createIndexes();
+    await Promise.all([
+      AppointmentModel.createIndexes(),
+      AppointmentChatMessage.createIndexes(),
+    ]);
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`Server is live on PORT: ${PORT}`);
     });

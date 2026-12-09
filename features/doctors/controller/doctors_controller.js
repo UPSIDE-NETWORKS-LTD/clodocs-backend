@@ -7,6 +7,13 @@ const bcrypt = require("bcryptjs");
 const PatientModel = require("../../patients/model/patient_model");
 const DoctorNotificationController = require("../../notifications/controller/notification_controller");
 const Mailer = require("../../../config/mailer_config");
+const {
+  OTP_LIFETIME_MS,
+  emailLookup,
+  generateOtp,
+  isOtpValid,
+  normalizeEmail,
+} = require("../../auth/otp_utils");
 
 //register new doctor
 const registerDoctor = async (req, res) => {
@@ -419,6 +426,7 @@ const updateDoctorProfile = async (req, res) => {
       phoneNumber,
       profileImage,
       nationality,
+      country,
       state,
       city,
       professionalCategory,
@@ -460,6 +468,7 @@ const updateDoctorProfile = async (req, res) => {
         profileImage: profileImage != null ? profileImage : doctor.profileImage,
         phoneNumber: phoneNumber != null ? phoneNumber : doctor.phoneNumber,
         nationality: nationality != null ? nationality : doctor.nationality,
+        country: country != null ? country : doctor.country,
         state: state != null ? state : doctor.state,
         city: city != null ? city : doctor.city,
         accessPoint: accessPoint != null ? accessPoint : doctor.accessPoint,
@@ -667,6 +676,12 @@ const searchForValidDoctors = async (req, res) => {
     const { firstName } = req.query;
     const searchTerm = typeof firstName === "string" ? firstName.trim() : "";
     const query = { isApproved: true };
+    if (typeof req.query.gender === "string" && req.query.gender.trim()) {
+      query.gender = new RegExp(
+        `^${req.query.gender.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+        "i"
+      );
+    }
     if (searchTerm) {
       const escapedSearchTerm = searchTerm.replace(
         /[.*+?^${}()|[\]\\]/g,
@@ -697,7 +712,27 @@ const filterDoctors = async (req, res) => {
     const query = { isApproved: true };
     switch (filter) {
       case "gender":
-        query.gender = value;
+        if (typeof value !== "string" || !value.trim()) {
+          return res.status(400).json({
+            title: "Invalid Filter",
+            message: "A gender value is required.",
+          });
+        }
+        query.gender = new RegExp(
+          `^${value.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+          "i"
+        );
+        if (typeof req.query.search === "string" && req.query.search.trim()) {
+          const escaped = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const searchRegex = new RegExp(escaped, "i");
+          query.$or = [
+            { firstName: searchRegex },
+            { lastName: searchRegex },
+            { otherNames: searchRegex },
+            { professionalCategory: searchRegex },
+            { experties: searchRegex },
+          ];
+        }
         break;
       case "alphabet":
         if (typeof value !== "string" || !value.trim()) {
@@ -951,38 +986,42 @@ const forgotPassword = async (req, res) => {
 //send forgot password verification OTP
 const sendForgotPasswordVerificationOTP = async (req, res) => {
   try {
-    const { email } = req.body;
-    const isRegisteredEmail = await DoctorModel.findOne({ email: email });
+    const email = normalizeEmail(req.body.email);
+    if (!email) {
+      return res.status(400).json({
+        title: "Email Required",
+        message: "Enter the email address on your doctor account.",
+      });
+    }
+    const isRegisteredEmail = await DoctorModel.findOne({
+      email: emailLookup(email),
+    });
     if (!isRegisteredEmail) {
-      res.status(400).json({
+      return res.status(400).json({
         title: "Email Does Not Exist",
         message: "The email you provided does not exist",
       });
     } else {
-      const verificationCode = Math.floor(
-        100000 + Math.random() * 900000
-      ).toString();
-
-      // Set code expiration time (2 minutes)
-      const verificationCodeExpires = Date.now() + 2 * 60 * 1000;
+      const verificationCode = generateOtp();
       isRegisteredEmail.otpCode = verificationCode;
-      isRegisteredEmail.otpExpires = verificationCodeExpires;
+      isRegisteredEmail.otpExpires = new Date(Date.now() + OTP_LIFETIME_MS);
       await isRegisteredEmail.save();
 
       await Mailer.sendEmail(
-        email,
-        "Reset Password OTP",
-        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs password reset code: ${verificationCode}. It expires in 2 minutes.`
+        isRegisteredEmail.email,
+        "Your Clodocs password reset code",
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()},\n\nYour Clodocs password reset code is ${verificationCode}.\n\nThis code expires in 10 minutes. If you did not request a password reset, you can ignore this email.`
       );
-      res.status(200).json({
+      return res.status(200).json({
         title: "OTP Sent",
-        message: "A 6 digit OTP code has been sent to your email",
+        message: "A 6-digit code has been sent to your email. It expires in 10 minutes.",
       });
     }
-  } catch (e) {
-    res.status(500).json({
-      title: "Server Error",
-      message: `Server Error: ${e}`,
+  } catch (error) {
+    console.error("Doctor password reset code delivery failed:", error.message);
+    return res.status(500).json({
+      title: "Email Delivery Failed",
+      message: "Unable to send the password reset code right now. Please try again later.",
     });
   }
 };
@@ -990,8 +1029,9 @@ const sendForgotPasswordVerificationOTP = async (req, res) => {
 //verify reset password OTP
 const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
-    const doctor = await DoctorModel.findOne({ email: email });
+    const { otp, newPassword } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const doctor = await DoctorModel.findOne({ email: emailLookup(email) });
     if (!doctor) {
       return res.status(404).json({
         title: "Email Does Not Exist",
@@ -1004,40 +1044,29 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
         message: "A password of at least 8 characters is required.",
       });
     }
-    if (doctor.otpCode !== otp) {
-      res.status(400).json({
+    if (!isOtpValid(doctor, otp)) {
+      return res.status(400).json({
         title: "Invalid OTP",
         message:
-          "The OTP you provided is does not match the one we sent you, please check your email and try again",
+          "The code is invalid or expired. Request a new code and try again.",
       });
     } else {
-      if (!doctor.otpExpires || doctor.otpExpires < Date.now()) {
-        res.status(400).json({
-          title: "Expired OTP",
-          message:
-            "The OTP you provided us has expired, please request for another OTP",
-        });
-      } else {
-        const salt = await bcrypt.genSalt(10);
-        const encryptPassword = await bcrypt.hash(newPassword, salt);
-        doctor.password = encryptPassword;
-        doctor.otpCode = undefined;
-        doctor.otpExpires = undefined;
-        const updatePassword = await doctor.save();
-        if (updatePassword) {
-          res.status(200).json({
-            title: "Password Chaneged Successfully",
-            message:
-              "You have successfully changed your password, you can now go and login",
-          });
-        } else {
-          res.status(200).json({
-            title: "Unable To Change Password",
-            message:
-              "Sorry we are unable to change your password at the moment, please try again later thank you.",
-          });
-        }
-      }
+      const encryptPassword = await bcrypt.hash(newPassword, 10);
+      doctor.password = encryptPassword;
+      doctor.otpCode = undefined;
+      doctor.otpExpires = undefined;
+      await doctor.save();
+      await Mailer.sendEmail(
+        doctor.email,
+        "Your Clodocs password was changed",
+        `Hello ${(doctor.firstName || "").trim()} ${(doctor.lastName || "").trim()},\n\nYour Clodocs password was changed successfully. If you did not make this change, contact Clodocs support immediately.`
+      ).catch((error) =>
+        console.error("Unable to send doctor password update email:", error.message)
+      );
+      return res.status(200).json({
+        title: "Password Changed Successfully",
+        message: "Your password was reset. You can now sign in.",
+      });
     }
   } catch (e) {
     console.log(e);
@@ -1051,30 +1080,28 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
 //send otp for email verification
 const sendEmailVerificationOTP = async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = normalizeEmail(req.body.email);
     const isRegisteredEmail = await DoctorModel.findOne({
       clodocsID: req.doctor.clodocsID,
     });
-    if (!isRegisteredEmail || email !== isRegisteredEmail.email) {
+    if (
+      !isRegisteredEmail ||
+      email !== normalizeEmail(isRegisteredEmail.email)
+    ) {
       return res.status(400).json({
         title: "Email Does Not Match",
         message: "You can only verify the email on your doctor account.",
       });
     } else {
-      const verificationCode = Math.floor(
-        100000 + Math.random() * 900000
-      ).toString();
-
-      // Set code expiration time (2 minutes)
-      const verificationCodeExpires = Date.now() + 2 * 60 * 1000;
+      const verificationCode = generateOtp();
       isRegisteredEmail.otpCode = verificationCode;
-      isRegisteredEmail.otpExpires = verificationCodeExpires;
+      isRegisteredEmail.otpExpires = new Date(Date.now() + OTP_LIFETIME_MS);
       await isRegisteredEmail.save();
 
       await Mailer.sendEmail(
-        email,
+        isRegisteredEmail.email,
         "Verify Email Address",
-        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs email verification code: ${verificationCode}. It expires in 2 minutes.`
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()},\n\nYour Clodocs email verification code is ${verificationCode}.\n\nThis code expires in 10 minutes.`
       );
       return res.status(200).json({
         title: "OTP Sent",
@@ -1082,9 +1109,10 @@ const sendEmailVerificationOTP = async (req, res) => {
       });
     }
   } catch (e) {
+    console.error("Doctor email verification OTP delivery failed:", e.message);
     res.status(500).json({
-      title: "Server Error",
-      message: `Server Error: ${e}`,
+      title: "Email Delivery Failed",
+      message: "Unable to send the verification code right now. Please try again later.",
     });
   }
 };
@@ -1092,53 +1120,44 @@ const sendEmailVerificationOTP = async (req, res) => {
 //email verification
 const emailOTPVerification = async (req, res) => {
   try {
-    const { email, otp } = req.body;
+    const { otp } = req.body;
+    const email = normalizeEmail(req.body.email);
     const doctor = await DoctorModel.findOne({
       clodocsID: req.doctor.clodocsID,
     });
     if (!doctor) {
-      res.status(404).json({
+      return res.status(404).json({
         title: "doctor Login Required",
         message: "You are expected to login before you can verify your email",
       });
     } else {
-      if (email === doctor.email) {
-        //send OTP to doctor for email verification and then change the is email verified status to true
-        if (doctor.otpCode !== otp) {
-          res.status(400).json({
+      if (email === normalizeEmail(doctor.email)) {
+        if (!isOtpValid(doctor, otp)) {
+          return res.status(400).json({
             title: "Invalid OTP",
             message:
-              "The OTP you provided is does not match the one we sent you, please check your email and try again",
+              "The code is invalid or expired. Request a new code and try again.",
           });
         } else {
-          if (!doctor.otpExpires || doctor.otpExpires < Date.now()) {
-            res.status(400).json({
-              title: "Expired OTP",
-              message:
-                "The OTP you provided us has expired, please request for another OTP",
-            });
-          } else {
-            doctor.isEmailVerified = true;
-            doctor.otpCode = undefined;
-            doctor.otpExpires = undefined;
-            const isSuccessful = await doctor.save();
-            if (isSuccessful) {
-              res.status(200).json({
-                title: "Email Verified Successfully",
-                message:
-                  "You have successfully verified your email address and also increased your account security",
-              });
-            } else {
-              res.status(200).json({
-                title: "Unable To Verify Your Email",
-                message:
-                  "Sorry we are unable to verify your email at the moment, please try again later thank you.",
-              });
-            }
-          }
+          doctor.isEmailVerified = true;
+          doctor.otpCode = undefined;
+          doctor.otpExpires = undefined;
+          await doctor.save();
+          await Mailer.sendEmail(
+            doctor.email,
+            "Your Clodocs email is verified",
+            `Hello ${(doctor.firstName || "").trim()} ${(doctor.lastName || "").trim()},\n\nYour Clodocs email address has been verified successfully.`
+          ).catch((error) =>
+            console.error("Unable to send doctor email verification notice:", error.message)
+          );
+          return res.status(200).json({
+            title: "Email Verified Successfully",
+            message:
+              "You have successfully verified your email address and also increased your account security",
+          });
         }
       } else {
-        res.status(400).json({
+        return res.status(400).json({
           title: "Email Not Yours",
           message:
             "The email you are trying to access does not belong to you, please try to make sure that email you are trying to access does not belong to this account.",

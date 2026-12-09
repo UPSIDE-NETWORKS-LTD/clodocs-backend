@@ -8,6 +8,10 @@ const {
   appendAuditEntry,
   ensurePatientEmr,
 } = require("../service/emr_service");
+const {
+  hasMedicalHistoryContent,
+  isValidReportImages,
+} = require("../report_images");
 
 const PATIENT_INFO_FIELDS = [
   "firstName",
@@ -58,6 +62,27 @@ const pushAuditEntry = (emr, entry) => {
   if (emr.auditTrail.length > 500) {
     emr.auditTrail.splice(0, emr.auditTrail.length - 500);
   }
+};
+
+const notifyAppointmentChatOfEmrAccess = (req, access) => {
+  if (!access.appointmentID) return;
+  const io = req.app.get("io");
+  if (!io) return;
+  const request = typeof access.toObject === "function"
+    ? access.toObject()
+    : access;
+  const payload = {
+    appointmentID: access.appointmentID,
+    request,
+  };
+  io.to(`appointment:${access.appointmentID}`).emit(
+    "appointment:record_access",
+    payload
+  );
+  io.to(`appointment:waiting:${access.appointmentID}`).emit(
+    "appointment:record_access",
+    payload
+  );
 };
 
 const getPatientForRequest = (req) =>
@@ -215,7 +240,8 @@ const addPatientMedicalHistory = async (req, res) => {
         (record) =>
           !record ||
           typeof record !== "object" ||
-          (!record.condition && !record.notes && !record.treatment)
+          !hasMedicalHistoryContent(record) ||
+          !isValidReportImages(record.reportImages)
       )
     ) {
       return res.status(400).json({
@@ -245,6 +271,7 @@ const addPatientMedicalHistory = async (req, res) => {
       status: record.status || "Ongoing",
       medications: record.medications,
       notes: record.notes,
+      reportImages: record.reportImages,
       appointmentID,
       recordedBy: { role: "patient", id: patient.clodocsID },
     }));
@@ -367,6 +394,7 @@ const requestPatientEmrAccess = async (req, res) => {
       appointmentID: appointment.appointmentID,
     });
     await emr.save();
+    notifyAppointmentChatOfEmrAccess(req, accessRequest);
     await NotificationController.addPatientNotification({
       clodocsID: patient.clodocsID,
       title: "Doctor Requested EMR Access",
@@ -460,6 +488,7 @@ const respondToEmrAccessRequest = async (req, res) => {
       appointmentID: access.appointmentID,
     });
     await emr.save();
+    notifyAppointmentChatOfEmrAccess(req, access);
     const doctor = await Doctor.findOne({ clodocsID: access.doctorID });
     if (doctor) {
       await NotificationController.addDoctorNotification({
@@ -579,7 +608,8 @@ const addDoctorMedicalHistory = async (req, res) => {
         (record) =>
           !record ||
           typeof record !== "object" ||
-          (!record.condition && !record.notes && !record.treatment)
+          !hasMedicalHistoryContent(record) ||
+          !isValidReportImages(record.reportImages)
       )
     ) {
       return res.status(400).json({
@@ -609,6 +639,7 @@ const addDoctorMedicalHistory = async (req, res) => {
       status: record.status || "Ongoing",
       medications: record.medications,
       notes: record.notes,
+      reportImages: record.reportImages,
       appointmentID,
       recordedBy: { role: "doctor", id: doctor.clodocsID },
     }));

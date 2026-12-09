@@ -10,6 +10,13 @@ const Mailer = require("../../../config/mailer_config");
 const WalletModel = require("../../payment/model/wallet_model");
 const PatientNotificationController = require("../../notifications/controller/notification_controller");
 const { ensurePatientEmr } = require("../../emr/service/emr_service");
+const {
+  OTP_LIFETIME_MS,
+  emailLookup,
+  generateOtp,
+  isOtpValid,
+  normalizeEmail,
+} = require("../../auth/otp_utils");
 
 function generatePatientID() {
   return `CLOD-P-${v4()}`;
@@ -452,6 +459,8 @@ const updatePatientProfile = async (req, res) => {
             Warm regards,
             The CloDocs Team
       `
+    ).catch((error) =>
+      console.error("Unable to send profile update email:", error.message)
     );
     // Add a notification to the patient
     await PatientNotificationController.addPatientNotification({
@@ -472,38 +481,42 @@ const updatePatientProfile = async (req, res) => {
 //send forgot password verification OTP
 const sendForgotPasswordVerificationOTP = async (req, res) => {
   try {
-    const { email } = req.body;
-    const isRegisteredEmail = await PatientModel.findOne({ email: email });
+    const email = normalizeEmail(req.body.email);
+    if (!email) {
+      return res.status(400).json({
+        title: "Email Required",
+        message: "Enter the email address on your patient account.",
+      });
+    }
+    const isRegisteredEmail = await PatientModel.findOne({
+      email: emailLookup(email),
+    });
     if (!isRegisteredEmail) {
-      res.status(400).json({
+      return res.status(400).json({
         title: "Email Does Not Exist",
         message: "The email you provided does not exist",
       });
     } else {
-      const verificationCode = Math.floor(
-        100000 + Math.random() * 900000
-      ).toString();
-
-      // Set code expiration time (2 minutes)
-      const verificationCodeExpires = Date.now() + 2 * 60 * 1000;
+      const verificationCode = generateOtp();
       isRegisteredEmail.otpCode = verificationCode;
-      isRegisteredEmail.otpExpires = verificationCodeExpires;
+      isRegisteredEmail.otpExpires = new Date(Date.now() + OTP_LIFETIME_MS);
       await isRegisteredEmail.save();
 
-      Mailer.sendEmail(
-        email,
-        "Reset Password OTP",
-        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs forgot password OTP verification code \"${verificationCode}\"`
+      await Mailer.sendEmail(
+        isRegisteredEmail.email,
+        "Your Clodocs password reset code",
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()},\n\nYour Clodocs password reset code is ${verificationCode}.\n\nThis code expires in 10 minutes. If you did not request a password reset, you can ignore this email.`
       );
-      res.status(200).json({
+      return res.status(200).json({
         title: "OTP Sent",
-        message: "A 6 digit OTP code has been sent to your email",
+        message: "A 6-digit code has been sent to your email. It expires in 10 minutes.",
       });
     }
-  } catch (e) {
-    res.status(500).json({
-      title: "Server Error",
-      message: `Server Error: ${e}`,
+  } catch (error) {
+    console.error("Patient password reset code delivery failed:", error.message);
+    return res.status(500).json({
+      title: "Email Delivery Failed",
+      message: "Unable to send the password reset code right now. Please try again later.",
     });
   }
 };
@@ -511,8 +524,9 @@ const sendForgotPasswordVerificationOTP = async (req, res) => {
 //verify reset password OTP
 const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
-    const patient = await PatientModel.findOne({ email: email });
+    const { otp, newPassword } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const patient = await PatientModel.findOne({ email: emailLookup(email) });
     if (!patient) {
       return res.status(404).json({
         title: "Email Does Not Exist",
@@ -525,63 +539,36 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
         message: "A password of at least 8 characters is required.",
       });
     }
-    if (patient.otpCode !== otp) {
-      res.status(400).json({
+    if (!isOtpValid(patient, otp)) {
+      return res.status(400).json({
         title: "Invalid OTP",
         message:
-          "The OTP you provided is does not match the one we sent you, please check your email and try again",
+          "The code is invalid or expired. Request a new code and try again.",
       });
-    } else {
-      if (!patient.otpExpires || patient.otpExpires < Date.now()) {
-        res.status(400).json({
-          title: "Expired OTP",
-          message:
-            "The OTP you provided us has expired, please request for another OTP",
-        });
-      } else {
-        const salt = await bcrypt.genSalt(10);
-        const encryptPassword = await bcrypt.hash(newPassword, salt);
-        patient.password = encryptPassword;
-        patient.otpCode = undefined;
-        patient.otpExpires = undefined;
-        const updatePassword = await patient.save();
-        if (updatePassword) {
-          res.status(200).json({
-            title: "Password Chaneged Successfully",
-            message:
-              "You have successfully changed your password, you can now go and login",
-          });
-          await PatientNotificationController.addPatientNotification({
-            clodocsID: patient.clodocsID,
-            title: "Account Password Updated Successfully",
-            message: `Hello, ${patient.firstName} ${patient.lastName} ${patient.otherNames} you recently just forgot you password and decided to go for a forgot password option, we are glad to announce to you that your password has been updated successfully and can now be used to login to your account again.`,
-            type: "accountNotifications",
-          });
-          Mailer.sendEmail(
-            patient.email,
-            "Maryam From Clodocs",
-            `Dear ${(patient.firstName || "").trim()} ${(patient.lastName || "").trim()} ${(patient.otherNames || "").trim()},
-            You have successfully changed your account password.
-            You recently forgot what your account password is and then decided to apply for a forgot password option and with this option you successfully changed your password and is set for all your account login both on the mobile app and accross the web too.
-            Want to prevent issues like this?
-            Forgetting password is something very common, so don't feel bad about it, you can easily overcome this by writing down the password in a safe place (Books etc..)
-            
-            Should you have any questions or need assistance, feel free to reach out to us at Info@clodocs.com.
-            Thank you for trusting CloDocs with your care. Together, we\'ll ensure your well-being is always a priority.
-
-            Warm regards,
-            The CloDocs Team
-            `
-          );
-        } else {
-          res.status(200).json({
-            title: "Unable To Change Password",
-            message:
-              "Sorry we are unable to change your password at the moment, please try again later thank you.",
-          });
-        }
-      }
     }
+    patient.password = await bcrypt.hash(newPassword, 10);
+    patient.otpCode = undefined;
+    patient.otpExpires = undefined;
+    await patient.save();
+    await PatientNotificationController.addPatientNotification({
+      clodocsID: patient.clodocsID,
+      title: "Account Password Updated Successfully",
+      message: "Your password was reset successfully.",
+      type: "accountNotifications",
+    }).catch((error) =>
+      console.error("Unable to create password update notification:", error.message)
+    );
+    await Mailer.sendEmail(
+      patient.email,
+      "Your Clodocs password was changed",
+      `Hello ${(patient.firstName || "").trim()} ${(patient.lastName || "").trim()},\n\nYour Clodocs password was changed successfully. If you did not make this change, contact Clodocs support immediately.`
+    ).catch((error) =>
+      console.error("Unable to send password update email:", error.message)
+    );
+    return res.status(200).json({
+      title: "Password Changed Successfully",
+      message: "Your password was reset. You can now sign in.",
+    });
   } catch (e) {
     console.log(e);
     res.status(500).json({
@@ -594,29 +581,28 @@ const verifyResetPasswordOTPAndResetPassword = async (req, res) => {
 //send otp for email verification
 const sendEmailVerificationOTP = async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = normalizeEmail(req.body.email);
     const isRegisteredEmail = await PatientModel.findOne({
       clodocsID: req.patient.clodocsID,
     });
-    if (!isRegisteredEmail || email !== isRegisteredEmail.email) {
+    if (
+      !isRegisteredEmail ||
+      email !== normalizeEmail(isRegisteredEmail.email)
+    ) {
       return res.status(400).json({
         title: "Email Does Not Match",
         message: "You can only verify the email on your patient account.",
       });
     } else {
-      const verificationCode = Math.floor(
-        100000 + Math.random() * 900000
-      ).toString();
-
-      const verificationCodeExpires = Date.now() + 2 * 60 * 1000;
+      const verificationCode = generateOtp();
       isRegisteredEmail.otpCode = verificationCode;
-      isRegisteredEmail.otpExpires = verificationCodeExpires;
+      isRegisteredEmail.otpExpires = new Date(Date.now() + OTP_LIFETIME_MS);
       await isRegisteredEmail.save();
 
-      Mailer.sendEmail(
-        email,
+      await Mailer.sendEmail(
+        isRegisteredEmail.email,
         "Verify Email Address",
-        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()}, here is your Clodocs email OTP verification code \"${verificationCode}\"`
+        `Hello ${(isRegisteredEmail.firstName || "").trim()} ${(isRegisteredEmail.lastName || "").trim()},\n\nYour Clodocs email verification code is ${verificationCode}.\n\nThis code expires in 10 minutes.`
       );
       return res.status(200).json({
         title: "OTP Sent",
@@ -624,9 +610,10 @@ const sendEmailVerificationOTP = async (req, res) => {
       });
     }
   } catch (e) {
+    console.error("Patient email verification OTP delivery failed:", e.message);
     res.status(500).json({
-      title: "Server Error",
-      message: `Server Error: ${e}`,
+      title: "Email Delivery Failed",
+      message: "Unable to send the verification code right now. Please try again later.",
     });
   }
 };
@@ -634,42 +621,36 @@ const sendEmailVerificationOTP = async (req, res) => {
 //email verification
 const emailOTPVerification = async (req, res) => {
   try {
-    const { email, otp } = req.body;
+    const { otp } = req.body;
+    const email = normalizeEmail(req.body.email);
     const patient = await PatientModel.findOne({
       clodocsID: req.patient.clodocsID,
     });
     if (!patient) {
-      res.status(404).json({
+      return res.status(404).json({
         title: "Patient Login Required",
         message: "You are expected to login before you can verify your email",
       });
     } else {
-      if (email === patient.email) {
-        if (patient.otpCode !== otp) {
-          res.status(400).json({
+      if (email === normalizeEmail(patient.email)) {
+        if (!isOtpValid(patient, otp)) {
+          return res.status(400).json({
             title: "Invalid OTP",
             message:
-              "The OTP you provided is does not match the one we sent you, please check your email and try again",
+              "The code is invalid or expired. Request a new code and try again.",
           });
         } else {
-          if (!patient.otpExpires || patient.otpExpires < Date.now()) {
-            res.status(400).json({
-              title: "Expired OTP",
+          patient.isEmailValid = true;
+          patient.otpCode = undefined;
+          patient.otpExpires = undefined;
+          const isSuccessful = await patient.save();
+          if (isSuccessful) {
+            res.status(200).json({
+              title: "Email Verified Successfully",
               message:
-                "The OTP you provided us has expired, please request for another OTP",
+                "You have successfully verified your email address and also increased your account security",
             });
-          } else {
-            patient.isEmailValid = true;
-            patient.otpCode = undefined;
-            patient.otpExpires = undefined;
-            const isSuccessful = await patient.save();
-            if (isSuccessful) {
-              res.status(200).json({
-                title: "Email Verified Successfully",
-                message:
-                  "You have successfully verified your email address and also increased your account security",
-              });
-              await PatientNotificationController.addPatientNotification({
+              PatientNotificationController.addPatientNotification({
                 clodocsID: patient.clodocsID,
                 title: "🎉 Congratulations! Your Email is Verified!",
                 message: `
@@ -687,7 +668,9 @@ const emailOTPVerification = async (req, res) => {
                 Warm regards,
                 The CloDocs Team`,
                 type: "accountNotifications",
-              });
+              }).catch((error) =>
+                console.error("Unable to create email verification notification:", error.message)
+              );
               Mailer.sendEmail(
                 patient.email,
                 "Maryam From Clodocs",
@@ -708,18 +691,18 @@ const emailOTPVerification = async (req, res) => {
                   Warm regards,
                   The CloDocs Team
                 `
+              ).catch((error) =>
+                console.error("Unable to send email verification notice:", error.message)
               );
-            } else {
-              res.status(200).json({
-                title: "Unable To Verify Your Email",
-                message:
-                  "Sorry we are unable to verify your email at the moment, please try again later thank you.",
-              });
-            }
+          } else {
+            return res.status(500).json({
+              title: "Unable To Verify Your Email",
+              message: "Unable to verify your email right now. Please try again.",
+            });
           }
         }
       } else {
-        res.status(400).json({
+        return res.status(400).json({
           title: "Email Not Yours",
           message:
             "The email you are trying to access does not belong to you, please try to make sure that email you are trying to access does not belong to this account.",

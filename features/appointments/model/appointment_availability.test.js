@@ -5,6 +5,7 @@ const {
   getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
+  getDoctorAppointmentExtensionOptions,
   isAppointmentWithinAvailability,
   parseRequestedAppointmentDate,
 } = require("./appointment_availability");
@@ -122,6 +123,124 @@ test("uses the previous weekday's slot duration after midnight", () => {
       overnightSchedule
     ),
     30
+  );
+});
+
+test("offers only free extension periods inside doctor availability", async () => {
+  const appointment = {
+    appointmentID: "current",
+    date: new Date("2026-12-14T10:00:00.000Z"),
+    durationMinutes: 30,
+  };
+  const doctor = {
+    clodocsID: "doctor",
+    daysAndTimeOfConsultation: [
+      {
+        day: "Monday",
+        open: new Date("2026-12-14T09:00:00.000Z"),
+        close: new Date("2026-12-14T12:00:00.000Z"),
+        slots: [
+          new Date("2026-12-14T09:00:00.000Z"),
+          new Date("2026-12-14T09:30:00.000Z"),
+          new Date("2026-12-14T10:00:00.000Z"),
+          new Date("2026-12-14T10:30:00.000Z"),
+          new Date("2026-12-14T11:00:00.000Z"),
+          new Date("2026-12-14T11:30:00.000Z"),
+        ],
+        slotDurationMinutes: 30,
+      },
+    ],
+  };
+  const AppointmentModel = {
+    find: () => ({
+      select: async () => [
+        {
+          appointmentID: "next",
+          date: new Date("2026-12-14T11:00:00.000Z"),
+          durationMinutes: 30,
+        },
+      ],
+    }),
+  };
+
+  assert.deepEqual(
+    await getDoctorAppointmentExtensionOptions({
+      AppointmentModel,
+      doctor,
+      appointment,
+      now: new Date("2026-12-14T10:30:00.000Z"),
+    }),
+    [15, 30]
+  );
+  assert.deepEqual(
+    await getDoctorAppointmentExtensionOptions({
+      AppointmentModel,
+      doctor,
+      appointment,
+      now: new Date("2026-12-14T10:29:59.999Z"),
+    }),
+    []
+  );
+});
+
+test("limits extensions to the schedule boundary and overlapping bookings", async () => {
+  const appointment = {
+    appointmentID: "current",
+    date: new Date("2026-12-14T10:00:00.000Z"),
+    durationMinutes: 30,
+  };
+  const doctor = {
+    clodocsID: "doctor",
+    daysAndTimeOfConsultation: [
+      {
+        day: "Monday",
+        open: new Date("2026-12-14T09:00:00.000Z"),
+        close: new Date("2026-12-14T10:45:00.000Z"),
+        slots: [],
+      },
+    ],
+  };
+  const AppointmentModel = {
+    find: () => ({
+      select: async () => [],
+    }),
+  };
+
+  assert.deepEqual(
+    await getDoctorAppointmentExtensionOptions({
+      AppointmentModel,
+      doctor,
+      appointment,
+      now: new Date("2026-12-14T10:30:00.000Z"),
+    }),
+    [15]
+  );
+
+  AppointmentModel.find = () => ({
+    select: async () => [
+      {
+        appointmentID: "overlapping",
+        date: new Date("2026-12-14T10:15:00.000Z"),
+        durationMinutes: 60,
+      },
+    ],
+  });
+  assert.deepEqual(
+    await getDoctorAppointmentExtensionOptions({
+      AppointmentModel,
+      doctor: {
+        ...doctor,
+        daysAndTimeOfConsultation: [
+          {
+            ...doctor.daysAndTimeOfConsultation[0],
+            close: new Date("2026-12-14T12:00:00.000Z"),
+          },
+        ],
+      },
+      appointment,
+      now: new Date("2026-12-14T10:30:00.000Z"),
+    }),
+    []
   );
 });
 

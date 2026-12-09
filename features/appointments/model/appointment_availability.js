@@ -297,6 +297,87 @@ const getAppointmentDurationMinutes = (appointmentDate, availability) => {
   return 60;
 };
 
+const getDoctorAppointmentExtensionOptions = async ({
+  AppointmentModel,
+  doctor,
+  appointment,
+  now = new Date(),
+}) => {
+  const durationMinutes = Number(appointment.durationMinutes) || 60;
+  const startsAt = new Date(appointment.date);
+  const scheduledEnd = new Date(
+    startsAt.getTime() + durationMinutes * 60 * 1000
+  );
+  if (
+    !Number.isFinite(scheduledEnd.getTime()) ||
+    now.getTime() < scheduledEnd.getTime() ||
+    !Array.isArray(doctor.daysAndTimeOfConsultation)
+  ) {
+    return [];
+  }
+
+  const maxRangeEnd = new Date(scheduledEnd.getTime() + 24 * 60 * 60 * 1000);
+  const scheduleEntries = doctor.daysAndTimeOfConsultation.filter((entry) => {
+    if (!entry || !entry.open || !entry.close) return false;
+    const rangeOnlyEntry = { ...entry, slots: [] };
+    return (
+      isAppointmentWithinAvailability(scheduledEnd, [rangeOnlyEntry]) &&
+      isAppointmentWithinAvailability(
+        new Date(scheduledEnd.getTime() + 15 * 60 * 1000 - 1),
+        [rangeOnlyEntry]
+      )
+    );
+  });
+  if (scheduleEntries.length === 0) return [];
+
+  let latestAvailableEnd = scheduledEnd;
+  for (let minutes = 15; minutes <= 24 * 60; minutes += 15) {
+    const intervalEnd = new Date(
+      scheduledEnd.getTime() + minutes * 60 * 1000
+    );
+    if (
+      intervalEnd > maxRangeEnd ||
+      !scheduleEntries.some((entry) =>
+        isAppointmentWithinAvailability(
+          new Date(intervalEnd.getTime() - 1),
+          [{ ...entry, slots: [] }]
+        )
+      )
+    ) {
+      break;
+    }
+    latestAvailableEnd = intervalEnd;
+  }
+
+  const reservations = await AppointmentModel.find({
+    "doctor.clodocsID": doctor.clodocsID,
+    appointmentID: { $ne: appointment.appointmentID },
+    status: { $in: ["upcoming", "pending_payment"] },
+    date: {
+      $gte: new Date(scheduledEnd.getTime() - 24 * 60 * 60 * 1000),
+      $lt: latestAvailableEnd,
+    },
+  }).select("appointmentID date durationMinutes");
+
+  const nextReservationStart = reservations.reduce((earliest, reservation) => {
+    const reservationStart = new Date(reservation.date).getTime();
+    const reservationEnd =
+      reservationStart +
+      (Number(reservation.durationMinutes) || 60) * 60 * 1000;
+    if (reservationEnd <= scheduledEnd.getTime()) return earliest;
+    return Math.min(earliest, Math.max(scheduledEnd.getTime(), reservationStart));
+  }, latestAvailableEnd.getTime());
+
+  const freeMinutes = Math.floor(
+    (nextReservationStart - scheduledEnd.getTime()) / (15 * 60 * 1000)
+  ) * 15;
+  const options = [];
+  for (let minutes = 15; minutes <= freeMinutes; minutes += 15) {
+    options.push(minutes);
+  }
+  return options;
+};
+
 const getAppointmentReservationKey = (doctorID, appointmentDate) =>
   `${doctorID}:${appointmentDate.getTime()}`;
 
@@ -338,6 +419,7 @@ module.exports = {
   getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
+  getDoctorAppointmentExtensionOptions,
   getAppointmentReservationKey,
   isAppointmentWithinAvailability,
   parseRequestedAppointmentDate,

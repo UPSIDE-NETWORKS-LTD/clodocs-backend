@@ -11,12 +11,15 @@ const {
   getDoctorAppointmentSlots,
   generateAppointmentSlots,
   getAppointmentDurationMinutes,
+  getDoctorAppointmentExtensionOptions,
   getAppointmentReservationKey,
   isAppointmentWithinAvailability,
   parseRequestedAppointmentDate,
 } = require("../model/appointment_availability");
 const {
   closeAppointmentChatRoom,
+  extendAppointmentChatRoom,
+  getChatWindow,
   updateChatRoomSchedule,
 } = require("../../chat/appointment_chat_service");
 
@@ -26,6 +29,23 @@ const cron = require("node-cron");
 function generateAppointmentID() {
   return `APT-${v4()}`;
 }
+
+const closeAndBroadcastAppointmentChatRoom = async (
+  appointmentID,
+  io,
+  endsAt
+) => {
+  await closeAppointmentChatRoom(appointmentID);
+  if (!io) return;
+
+  const roomName = `appointment:${appointmentID}`;
+  const waitingRoomName = `appointment:waiting:${appointmentID}`;
+  const payload = { appointmentID, endsAt };
+  io.to(roomName).emit("appointment:chat_closed", payload);
+  io.to(waitingRoomName).emit("appointment:chat_closed", payload);
+  await io.in(roomName).socketsLeave(roomName);
+  await io.in(waitingRoomName).socketsLeave(waitingRoomName);
+};
 
 const bookAppointment = async (req, res) => {
   try {
@@ -376,7 +396,10 @@ const cancelAppointment = async (req, res) => {
       appointment.slotReservationKey = undefined;
       const updateStatus = await appointment.save();
       if (updateStatus) {
-        await closeAppointmentChatRoom(appointment.appointmentID);
+        await closeAndBroadcastAppointmentChatRoom(
+          appointment.appointmentID,
+          req.app.get("io")
+        );
         return res.status(200).json({
           title: "Appointment Canceled",
           message: "Your appointment has been successfully canceled.",
@@ -430,7 +453,10 @@ const PatientCancelAppointment = async (req, res) => {
       appointment.slotReservationKey = undefined;
       const updateStatus = await appointment.save();
       if (updateStatus) {
-        await closeAppointmentChatRoom(appointment.appointmentID);
+        await closeAndBroadcastAppointmentChatRoom(
+          appointment.appointmentID,
+          req.app.get("io")
+        );
         return res.status(200).json({
           title: "Appointment Cancelled",
           message: "Your appointment has been successfully cancelled.",
@@ -447,6 +473,207 @@ const PatientCancelAppointment = async (req, res) => {
     res
       .status(500)
       .json({ title: "Server Error", message: `Server Error: ${error}` });
+  }
+};
+
+const completeAppointment = async (req, res) => {
+  try {
+    const appointmentId = req.body.appointmentID || req.body.appointmentId;
+    if (!appointmentId) {
+      return res.status(400).json({
+        title: "Invalid Input",
+        message: "appointmentID is required.",
+      });
+    }
+
+    const doctor = await DoctorModel.findOne({
+      clodocsID: req.doctor.clodocsID,
+    });
+    if (!doctor) {
+      return res.status(404).json({
+        title: "Doctor Not Found",
+        message: "The authenticated doctor could not be found.",
+      });
+    }
+
+    const appointment = await AppointmentModel.findOne({
+      $or: [{ appointmentID: appointmentId }, { clodocsID: appointmentId }],
+      "doctor.clodocsID": doctor.clodocsID,
+      status: { $in: ["upcoming", "missed"] },
+    });
+    if (!appointment) {
+      return res.status(404).json({
+        title: "Appointment Not Found",
+        message: "The appointment does not exist or is already finalized.",
+      });
+    }
+
+    const startsAt = new Date(appointment.date).getTime();
+    if (!Number.isFinite(startsAt) || startsAt > Date.now()) {
+      return res.status(400).json({
+        title: "Appointment Not Started",
+        message: "An appointment can only be completed after its scheduled start.",
+      });
+    }
+
+    appointment.status = "completed";
+    appointment.slotReservationKey = undefined;
+    await appointment.save();
+
+    const endsAt = new Date(
+      startsAt + (Number(appointment.durationMinutes) || 60) * 60 * 1000
+    );
+    await closeAndBroadcastAppointmentChatRoom(
+      appointment.appointmentID,
+      req.app.get("io"),
+      endsAt
+    );
+    await PatientNotificationController.addPatientNotification({
+      clodocsID: appointment.patient.clodocsID,
+      title: "Appointment Completed",
+      message: `Your appointment with Dr. ${doctor.firstName} has been marked as completed.`,
+      type: "appointmentNotifications",
+      image: doctor.profileImage,
+    });
+    return res.status(200).json({
+      title: "Appointment Completed",
+      message: "The appointment has been marked as completed.",
+      appointment,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      title: "Server Error",
+      message: `Unable to complete the appointment: ${error.message}`,
+    });
+  }
+};
+
+const extendAppointment = async (req, res) => {
+  try {
+    const appointmentId = req.body.appointmentID || req.body.appointmentId;
+    const extensionMinutes = Number(req.body.extensionMinutes);
+    if (
+      !appointmentId ||
+      !Number.isInteger(extensionMinutes) ||
+      extensionMinutes <= 0 ||
+      extensionMinutes % 15 !== 0
+    ) {
+      return res.status(400).json({
+        title: "Invalid Input",
+        message:
+          "appointmentID and an extensionMinutes value in 15-minute increments are required.",
+      });
+    }
+
+    const doctor = await DoctorModel.findOne({
+      clodocsID: req.doctor.clodocsID,
+    });
+    if (!doctor) {
+      return res.status(404).json({
+        title: "Doctor Not Found",
+        message: "The authenticated doctor could not be found.",
+      });
+    }
+    const appointment = await AppointmentModel.findOne({
+      appointmentID: appointmentId,
+      "doctor.clodocsID": doctor.clodocsID,
+      status: "upcoming",
+    });
+    if (!appointment) {
+      return res.status(404).json({
+        title: "Appointment Not Found",
+        message: "The appointment does not exist or is no longer active.",
+      });
+    }
+
+    const extensionOptions = await getDoctorAppointmentExtensionOptions({
+      AppointmentModel,
+      doctor,
+      appointment,
+    });
+    if (!extensionOptions.includes(extensionMinutes)) {
+      return res.status(409).json({
+        title: "Extension Unavailable",
+        message:
+          "That extension is no longer available. The doctor’s schedule or bookings have changed.",
+        extensionOptions,
+      });
+    }
+
+    const previousDuration = Number(appointment.durationMinutes) || 60;
+    const updatedAppointment = await AppointmentModel.findOneAndUpdate(
+      {
+        appointmentID: appointment.appointmentID,
+        "doctor.clodocsID": doctor.clodocsID,
+        status: "upcoming",
+        durationMinutes: appointment.durationMinutes,
+      },
+      { $set: { durationMinutes: previousDuration + extensionMinutes } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedAppointment) {
+      return res.status(409).json({
+        title: "Appointment Updated",
+        message:
+          "The appointment changed while the extension was being confirmed. Please review the updated appointment.",
+      });
+    }
+
+    const roomUpdate = await extendAppointmentChatRoom(updatedAppointment);
+    if (roomUpdate.modifiedCount !== 1) {
+      await AppointmentModel.updateOne(
+        {
+          appointmentID: updatedAppointment.appointmentID,
+          status: "upcoming",
+          durationMinutes: previousDuration + extensionMinutes,
+        },
+        { $set: { durationMinutes: previousDuration } }
+      );
+      return res.status(409).json({
+        title: "Chat Extension Expired",
+        message:
+          "The appointment chat is no longer waiting for an extension decision.",
+      });
+    }
+
+    const { startsAt, endsAt } = getChatWindow(updatedAppointment);
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`appointment:${updatedAppointment.appointmentID}`).emit(
+        "appointment:chat_extended",
+        {
+          appointmentID: updatedAppointment.appointmentID,
+          extensionMinutes,
+          startsAt,
+          endsAt,
+        }
+      );
+    }
+    await PatientNotificationController.addPatientNotification({
+      clodocsID: updatedAppointment.patient.clodocsID,
+      title: "Appointment Extended",
+      message: `Your doctor extended the appointment by ${extensionMinutes} minutes.`,
+      type: "appointmentNotifications",
+      image: doctor.profileImage,
+    });
+    return res.status(200).json({
+      title: "Appointment Extended",
+      message: `The appointment has been extended by ${extensionMinutes} minutes.`,
+      appointment: updatedAppointment,
+      startsAt,
+      endsAt,
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        title: "Extension Unavailable",
+        message: "The extension conflicts with another appointment.",
+      });
+    }
+    return res.status(500).json({
+      title: "Server Error",
+      message: `Unable to extend the appointment: ${error.message}`,
+    });
   }
 };
 
@@ -634,6 +861,35 @@ const allDoctorsCancelledAppointment = async (req, res) => {
   }
 };
 
+const allDoctorsMissedAppointment = async (req, res) => {
+  try {
+    const doctor = await DoctorModel.findOne({
+      clodocsID: req.doctor.clodocsID,
+    });
+    if (!doctor) {
+      return res.status(400).json({
+        title: "Login Required",
+        message:
+          "Please login to access this feature. NOTE: only doctors can access this feature",
+      });
+    }
+
+    const appointments = await AppointmentModel.find({
+      "doctor.clodocsID": doctor.clodocsID,
+      status: "missed",
+    });
+    return res.status(200).json({
+      title: "Success",
+      appointments,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      title: "Server Error",
+      message: `Server Error: ${error.message}`,
+    });
+  }
+};
+
 //get all doctors appointment
 const allDoctorsCompletedAppointment = async (req, res) => {
   try {
@@ -782,7 +1038,13 @@ function scheduleNotification(appointment, delay, message) {
     //   `Notification for appointment ${appointment.appointmentID}: ${message}`
     // );
     // Send actual notification (e.g., via email)
-    Mailer.sendEmail(patientEmail, "Appointment Reminder - Clodocs", emailBody);
+    Mailer.sendEmail(
+      patientEmail,
+      "Appointment Reminder - Clodocs",
+      emailBody
+    ).catch((error) =>
+      console.error("Unable to send appointment reminder email:", error.message)
+    );
   }, delay);
 }
 
@@ -1218,6 +1480,23 @@ const rescheduleAppointmentByDoctor = async (req, res) => {
     appointment.durationMinutes = durationMinutes;
     await appointment.save();
     await updateChatRoomSchedule(appointment);
+    const { startsAt, endsAt } = getChatWindow(appointment);
+    const io = req.app.get("io");
+    if (io) {
+      const payload = {
+        appointmentID: appointment.appointmentID,
+        startsAt,
+        endsAt,
+      };
+      io.to(`appointment:${appointment.appointmentID}`).emit(
+        "appointment:chat_rescheduled",
+        payload
+      );
+      io.to(`appointment:waiting:${appointment.appointmentID}`).emit(
+        "appointment:chat_rescheduled",
+        payload
+      );
+    }
     await PatientNotificationController.addPatientNotification({
       clodocsID: appointment.patient.clodocsID,
       title: "Appointment Rescheduled",
@@ -1270,11 +1549,14 @@ const getDoctorAvailability = async (req, res) => {
 module.exports = {
   bookAppointment,
   cancelAppointment,
+  completeAppointment,
+  extendAppointment,
   patientUpcomingAppointments,
   patientCancelledAppointments,
   patientCompletedAppointments,
   allDoctorsUpcomingAppointment,
   allDoctorsCancelledAppointment,
+  allDoctorsMissedAppointment,
   allDoctorsCompletedAppointment,
   PatientCancelAppointment,
   trackAppointment,

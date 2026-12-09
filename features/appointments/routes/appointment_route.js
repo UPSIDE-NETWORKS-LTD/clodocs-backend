@@ -16,6 +16,18 @@ route.post(
 );
 
 route.post(
+  "/complete-appointment/doctor",
+  doctorAccessTokenValidator,
+  appointmentController.completeAppointment
+);
+
+route.post(
+  "/extend-appointment/doctor",
+  doctorAccessTokenValidator,
+  appointmentController.extendAppointment
+);
+
+route.post(
   "/reschedule-appointment/doctor",
   doctorAccessTokenValidator,
   appointmentController.rescheduleAppointmentByDoctor
@@ -73,6 +85,12 @@ route.get(
   "/doctors-appointments/cancelled",
   doctorAccessTokenValidator,
   appointmentController.allDoctorsCancelledAppointment
+);
+
+route.get(
+  "/doctors-appointments/missed",
+  doctorAccessTokenValidator,
+  appointmentController.allDoctorsMissedAppointment
 );
 
 route.get(

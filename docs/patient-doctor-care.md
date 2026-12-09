@@ -61,10 +61,30 @@ socket.emit("appointment:watch", { appointmentID }, (result) => {
 The server checks that the socket belongs to the patient or doctor on that appointment. The chat opens at the scheduled start, remains open for the booked slot duration, and rejects messages outside that window. Use:
 
 - `appointment:message` with `{ appointmentID, content }` to send a message.
+- `appointment:message` can also contain `messageType: "image" | "voice"`,
+  Cloudinary `mediaURL`/`mediaPublicID`/`mediaMimeType`, `durationMs` for voice,
+  and `replyToMessageID` to reply to a message in that appointment.
 - `appointment:message` to receive persisted messages from either participant.
-- `appointment:typing` with `{ appointmentID }` for a transient typing signal.
+- `appointment:typing` with `{ appointmentID, isTyping }` for transient typing
+  start/stop signals.
 - `appointment:leave` with `{ appointmentID }` to leave the room.
 
 Message history is available from `GET /api/v1/clodocs/chat/appointments/:appointmentID/messages` with the same bearer token. A `?after=<ISO date-time>` cursor can be used to fetch newer messages.
+
+Upload one image or voice recording with multipart field `file` to
+`POST /api/v1/clodocs/chat/appointments/:appointmentID/media`. The authenticated
+appointment participant may upload JPEG, PNG, or WebP images and supported audio
+recordings up to 15 MB while the chat is open. Media is stored as authenticated
+Cloudinary assets; the API returns a signed delivery URL for the chat message.
+Do not upload medical media directly from the client to a public Cloudinary
+folder.
+
+Doctors request EMR consent through `POST /api/v1/clodocs/emr/doctor/access-requests`
+using `patientClodocsID` and `appointmentID`. Patients can review and respond
+through `GET /api/v1/clodocs/emr/access-requests` and
+`PATCH /api/v1/clodocs/emr/access-requests/:requestID` with
+`{ "action": "grant" | "deny" }`. Appointment participants also receive
+`appointment:record_access` when consent status changes, allowing the patient
+to approve or decline from the chat.
 
 The built-in Socket.IO adapter is single-process. Deployments with multiple backend instances must configure a shared Socket.IO adapter so participants connected to different instances can exchange messages.

@@ -1,0 +1,3 @@
+const MAX_MEDIA_UPLOAD_BYTES = 500 * 1024 * 1024;
+
+module.exports = { MAX_MEDIA_UPLOAD_BYTES };

@@ -2,7 +2,10 @@ const RescheduleRequest = require("../model/reshedule_model");
 const Patient = require("../../patients/model/patient_model");
 const Doctor = require("../../doctors/model/doctors_model");
 const Appointment = require("../model/appointment_model");
-const { updateChatRoomSchedule } = require("../../chat/appointment_chat_service");
+const {
+  getChatWindow,
+  updateChatRoomSchedule,
+} = require("../../chat/appointment_chat_service");
 const NotificationController = require("../../notifications/controller/notification_controller");
 const {
   findAppointmentConflict,
@@ -282,6 +285,23 @@ const respondToRescheduleRequest = async (req, res) => {
       appointment.durationMinutes = durationMinutes;
       await appointment.save();
       await updateChatRoomSchedule(appointment);
+      const io = req.app.get("io");
+      if (io) {
+        const { startsAt, endsAt } = getChatWindow(appointment);
+        const payload = {
+          appointmentID: appointment.appointmentID,
+          startsAt,
+          endsAt,
+        };
+        io.to(`appointment:${appointment.appointmentID}`).emit(
+          "appointment:chat_rescheduled",
+          payload
+        );
+        io.to(`appointment:waiting:${appointment.appointmentID}`).emit(
+          "appointment:chat_rescheduled",
+          payload
+        );
+      }
     }
 
     request.status = action === "approve" ? "approved" : "rejected";

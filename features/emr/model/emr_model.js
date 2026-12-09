@@ -35,6 +35,10 @@ const medicalHistoryModel = new mongoose.Schema(
     notes: {
       type: String,
     },
+    reportImages: {
+      type: [String],
+      default: [],
+    },
     recordedBy: {
       role: {
         type: String,
