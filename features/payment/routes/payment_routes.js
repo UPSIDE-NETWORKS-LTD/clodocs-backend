@@ -3,7 +3,16 @@ const PaymentController = require("../controller/payment_controller");
 const patientAccessTokenValidator = require("../../../middleware/patient_access_token_validator");
 const DoctorAccessTokenValidator = require("../../../middleware/access_token_validator");
 
-router.post("/charge-card", PaymentController.chargeCard);
+router.post(
+  "/charge-card",
+  patientAccessTokenValidator,
+  PaymentController.chargeCard
+);
+router.post(
+  "/doctor-charge-card",
+  DoctorAccessTokenValidator,
+  PaymentController.chargeCard
+);
 router.get(
   "/my-wallet",
   patientAccessTokenValidator,

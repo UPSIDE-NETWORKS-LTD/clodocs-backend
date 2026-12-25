@@ -82,86 +82,26 @@ const registerDoctor = async (req, res) => {
         });
         const saveDoctor = await newDoctor.save();
         if (saveDoctor) {
-          // Proceed with wallet creation
-          let walletCreationSuccess = false;
-          let savedWallet = null;
-
           try {
-            const paystackSecretKey = process.env.PAYSTACK_SECRET_KEY;
-
-            // Validate email format
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(saveDoctor.email)) {
-              throw new Error("Invalid email format");
-            }
-
-            // Create Paystack customer
-            const customerResponse = await axios.post(
-              "https://api.paystack.co/customer",
-              {
-                email: saveDoctor.email,
-                first_name: saveDoctor.firstName,
-                last_name: saveDoctor.lastName,
-                phone: saveDoctor.phoneNumber,
-              },
-              {
-                headers: {
-                  Authorization: `Bearer ${paystackSecretKey}`,
-                  "Content-Type": "application/json",
-                },
-              }
-            );
-
-            const customerId = customerResponse.data.data.customer_code;
-
-            // Create virtual account
-            const virtualAccountResponse = await axios.post(
-              "https://api.paystack.co/dedicated_account",
-              {
-                customer: customerId,
-                preferred_bank: "wema-bank",
-              },
-              {
-                headers: {
-                  Authorization: `Bearer ${paystackSecretKey}`,
-                  "Content-Type": "application/json",
-                },
-              }
-            );
-
-            const virtualAccountData = virtualAccountResponse.data.data;
-
-            // Create wallet record
             const newWallet = new WalletModel({
               patientID: saveDoctor.clodocsID,
-              clodocsID: v4(),
+              clodocsID: saveDoctor.clodocsID,
+              email: saveDoctor.email,
               balance: 0,
-              currency: virtualAccountData.currency || "NGN",
-              bankDetails: {
-                bankName: virtualAccountData.bank.name,
-                accountNumber: virtualAccountData.account_number,
-                accountName: virtualAccountData.account_name,
-                provider: "Paystack",
-                customerCode: virtualAccountData.customer.customer_code,
-                reference: customerId,
-              },
+              currency: "NGN",
               transactions: [],
-              virtualAccountId: virtualAccountData.id,
-              isActive: virtualAccountData.active,
-              createdAt: virtualAccountData.created_at,
             });
 
-            savedWallet = await newWallet.save();
-            walletCreationSuccess = true;
+            const savedWallet = await newWallet.save();
 
-            // Update patient with wallet reference
             saveDoctor.wallet = savedWallet._id;
             await saveDoctor.save();
 
             return res.status(201).json({
               title: "Registration Successful",
-              message: "Patient account and wallet created successfully",
+              message: "Doctor account and wallet created successfully",
               data: {
-                patient: {
+                doctor: {
                   id: saveDoctor._id,
                   patientID: saveDoctor.patientID,
                   name: `${saveDoctor.firstName} ${saveDoctor.lastName}`,
@@ -169,31 +109,15 @@ const registerDoctor = async (req, res) => {
                 },
                 wallet: {
                   balance: savedWallet.balance,
-                  accountNumber: savedWallet.bankDetails.accountNumber,
-                  bankName: savedWallet.bankDetails.bankName,
                 },
               },
             });
           } catch (walletError) {
             console.error("Wallet creation error:", walletError);
-
-            // Delete the patient record if wallet creation failed
-            if (saveDoctor && !walletCreationSuccess) {
-              await DoctorModel.findByIdAndDelete(saveDoctor._id);
-            }
-
-            let errorMessage = "Failed to create wallet. Registration aborted.";
-
-            if (walletError.response) {
-              console.error("Paystack API Error:", walletError.response.data);
-              errorMessage =
-                walletError.response.data.message ||
-                "Payment service error occurred";
-            }
-
+            await DoctorModel.findByIdAndDelete(saveDoctor._id);
             return res.status(500).json({
               title: "Registration Failed",
-              message: errorMessage,
+              message: "Failed to create wallet. Registration aborted.",
             });
           }
         } else {
@@ -237,67 +161,13 @@ const createWalletForExistingDoctors = async (req, res) => {
     // Process each doctor one by one to avoid rate limiting
     for (const doctor of doctorsWithoutWallets) {
       try {
-        const paystackSecretKey = process.env.PAYSTACK_SECRET_KEY;
-
-        // Validate email format
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(doctor.email)) {
-          throw new Error("Invalid email format");
-        }
-
-        // Create Paystack customer
-        const customerResponse = await axios.post(
-          "https://api.paystack.co/customer",
-          {
-            email: doctor.email,
-            first_name: doctor.firstName,
-            last_name: doctor.lastName,
-            phone: doctor.phoneNumber,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${paystackSecretKey}`,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-
-        const customerId = customerResponse.data.data.customer_code;
-
-        // Create virtual account
-        const virtualAccountResponse = await axios.post(
-          "https://api.paystack.co/dedicated_account",
-          {
-            customer: customerId,
-            preferred_bank: "wema-bank",
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${paystackSecretKey}`,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-
-        const virtualAccountData = virtualAccountResponse.data.data;
-
-        // Create wallet record
         const newWallet = new WalletModel({
           patientID: doctor.clodocsID,
-          clodocsID: v4(),
+          clodocsID: doctor.clodocsID,
+          email: doctor.email,
           balance: 0,
-          currency: virtualAccountData.currency || "NGN",
-          bankDetails: {
-            bankName: virtualAccountData.bank.name,
-            accountNumber: virtualAccountData.account_number,
-            accountName: virtualAccountData.account_name,
-            provider: "Paystack",
-            customerCode: virtualAccountData.customer.customer_code,
-            reference: customerId,
-          },
+          currency: "NGN",
           transactions: [],
-          virtualAccountId: virtualAccountData.id,
-          isActive: virtualAccountData.active,
-          createdAt: virtualAccountData.created_at,
         });
 
         const savedWallet = await newWallet.save();

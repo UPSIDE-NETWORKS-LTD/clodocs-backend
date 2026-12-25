@@ -10,7 +10,7 @@ const chargeCardService = async (email, amount, metadata) => {
 
   const headers = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${process.env.PAY_STACK_SECRET}`,
+    Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET}`,
   };
 
   const data = {
@@ -61,119 +61,55 @@ const chargeCardService = async (email, amount, metadata) => {
 
 const chargeCard = async (req, res) => {
   try {
-    const { email, amount } = req.body;
+    const accountType = req.patient ? "patient" : req.doctor ? "doctor" : null;
+    const clodocsID = req.patient?.clodocsID || req.doctor?.clodocsID;
+    const amount = Number(req.body.amount);
+    if (!accountType || !clodocsID) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ message: "A valid positive amount is required" });
+    }
+    const account =
+      accountType === "patient"
+        ? await Patient.findOne({ clodocsID })
+        : await DoctorModel.findOne({ clodocsID });
+    if (!account?.email) {
+      return res.status(404).json({ message: "Account email not found" });
+    }
+    const secret = process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET;
+    if (!secret) {
+      return res.status(500).json({ message: "Paystack secret key is not configured" });
+    }
     const headers = {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.PAY_STACK_SECRET}`,
+      Authorization: `Bearer ${secret}`,
     };
-
     const data = {
-      email: email,
-      amount: amount,
+      email: account.email,
+      amount: Math.round(amount * 100),
+      metadata: { accountType, clodocsID, purpose: "wallet_top_up" },
     };
-
-    // Use Axios to make the request
+    if (req.body.callback_url) data.callback_url = req.body.callback_url;
     const response = await axios.post(url, data, { headers });
-
-    console.log("Response:", response.data);
     res.status(200).json({
-      message: "Payment Successful",
+      message: "Checkout initialized",
       data: response.data,
     });
   } catch (error) {
-    // Handle errors
     if (error.response) {
-      // The request was made and the server responded with a status code
-      // that falls out of the range of 2xx
-      console.log("Payment Failed:", error.response.data);
       res.status(error.response.status).json({
-        message: "Payment Failed",
+        message: "Payment initialization failed",
         error: error.response.data,
       });
     } else if (error.request) {
-      // The request was made but no response was received
-      console.log("No Response:", error.request);
-      res.status(500).json({
-        message: "No Response from Paystack",
-      });
+      res.status(503).json({ message: "No response from Paystack" });
     } else {
-      // Something happened in setting up the request that triggered an error
-      console.log("Error:", error.message);
-      res.status(500).json({
-        message: "An error occurred",
-        error: error.message,
-      });
+      res.status(500).json({ message: "An error occurred", error: error.message });
     }
   }
 };
 
-async function createDedicatedVirtualAccount(params, secretKey) {
-  try {
-    const url = "https://api.paystack.co/dedicated_account";
-
-    const headers = {
-      Authorization: `Bearer ${secretKey}`,
-      "Content-Type": "application/json",
-    };
-
-    console.log("Virtual Account Params:", params);
-
-    const body = {
-      customer: params.customer,
-      preferred_bank: params.preferred_bank,
-      first_name: params.first_name,
-      last_name: params.last_name,
-      phone: params.phone,
-      email: params.email,
-    };
-
-    // Add optional parameters if provided
-    if (params.subaccount) body.subaccount = params.subaccount;
-    if (params.split_code) body.split_code = params.split_code;
-
-    const response = await axios.post(url, body, { headers });
-
-    return response.data;
-  } catch (error) {
-    // Handle Axios errors
-    if (error.response) {
-      // The request was made and the server responded with a status code
-      // that falls out of the range of 2xx
-      throw new Error(
-        `Paystack API error: ${
-          error.response.data.message || error.response.statusText
-        }`,
-      );
-    } else if (error.request) {
-      // The request was made but no response was received
-      throw new Error("No response received from Paystack API");
-    } else {
-      // Something happened in setting up the request that triggered an Error
-      throw new Error(`Error setting up API request: ${error.message}`);
-    }
-  }
-}
-
-// Create Paystack customer
-async function createPaystackCustomer(customerData, secretKey) {
-  try {
-    const url = `${PAYSTACK_BASE_URL}/customer`;
-    const headers = {
-      Authorization: `Bearer ${secretKey}`,
-      "Content-Type": "application/json",
-    };
-
-    const response = await axios.post(url, customerData, { headers });
-    return response.data.data;
-  } catch (error) {
-    if (error.response) {
-      throw new Error(
-        `Paystack API error: ${error.response.data.message || error.message}`,
-      );
-    }
-    throw new Error(`Paystack customer creation failed: ${error.message}`);
-  }
-}
 const getPatientWallet = async (req, res) => {
   try {
     const patient = await Patient.findOne({ clodocsID: req.patient.clodocsID });
@@ -228,7 +164,6 @@ const getDoctorWallet = async (req, res) => {
 };
 module.exports = {
   chargeCard,
-  createDedicatedVirtualAccount,
   getPatientWallet,
   getDoctorWallet,
   chargeCardService,

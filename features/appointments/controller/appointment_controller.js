@@ -336,7 +336,7 @@ const bookAppointment = async (req, res) => {
 };
 
 // Background task to update appointment status
-cron.schedule("0 * * * *", async () => {
+cron.schedule("0 6,18 * * *", async () => {
   try {
     const now = new Date();
     const appointmentsToCheck = await AppointmentModel.find({
@@ -1195,7 +1195,7 @@ const trackAppointment = async (req, res) => {
   }
 };
 
-cron.schedule("* * * * * *", sendAppointmentReminders);
+cron.schedule("0 6,18 * * *", sendAppointmentReminders);
 
 const getDoctorAppointmentSlotsForPatient = async (req, res) => {
   try {

@@ -12,6 +12,11 @@ const walletSchema = new mongoose.Schema({
     required: true,
     ref: "Patient",
   },
+  email: {
+    type: String,
+    trim: true,
+    lowercase: true,
+  },
   patientID: {
     type: String,
     required: true,

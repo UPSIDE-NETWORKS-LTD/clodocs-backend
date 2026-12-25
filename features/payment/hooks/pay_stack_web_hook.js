@@ -8,10 +8,11 @@ const NotificationController = require("../../notifications/controller/notificat
 const processPaystackWebhook = async (req, res) => {
   try {
     // Validate Paystack signature
-    const secret = process.env.PAYSTACK_SECRET_KEY;
+    const secret = process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET;
+    const rawBody = req.rawBody || JSON.stringify(req.body);
     const hash = crypto
       .createHmac("sha512", secret)
-      .update(JSON.stringify(req.body))
+      .update(rawBody)
       .digest("hex");
 
     if (hash !== req.headers["x-paystack-signature"]) {
@@ -42,10 +43,6 @@ const processPaystackWebhook = async (req, res) => {
 
         case "charge.failed":
           await handleAppointmentPaymentFailure(event.data);
-          break;
-
-        case "dedicatedaccount.assign.success":
-          await handleDedicatedAccountUpdate(event.data);
           break;
 
         default:
@@ -166,36 +163,21 @@ const handlePaymentSuccess = async (data) => {
     console.log("[Payment] Reference:", data.reference);
     console.log("[Payment] Amount:", data.amount);
 
-    // 1. EXTRACT ACCOUNT NUMBER - From multiple possible locations
-    const accountNumber =
-      data.metadata?.receiver_account_number ||
-      data.authorization?.receiver_bank_account_number ||
-      data.metadata?.custom_fields?.find(
-        (f) => f.variable_name === "receiver_account_number"
-      )?.value;
-
-    if (!accountNumber) {
-      console.error("[Payment Error] No account number found in webhook data");
+    const email = String(
+      data.customer?.email || data.metadata?.email || ""
+    ).trim().toLowerCase();
+    const clodocsID = data.metadata?.clodocsID;
+    if (!email && !clodocsID) {
+      console.error("[Payment Error] No checkout email or account identifier found");
       return;
     }
 
-    console.log("[Payment] Account number extracted:", accountNumber);
-
-    // 2. FIND WALLET - With exact match and trimming
-    const wallet = await WalletModel.findOne({
-      "bankDetails.accountNumber": accountNumber.trim(),
-    });
-
+    const walletQuery = clodocsID
+      ? { clodocsID: String(clodocsID), email }
+      : { email };
+    const wallet = await WalletModel.findOne(walletQuery);
     if (!wallet) {
-      console.error(
-        "[Payment Error] Wallet not found for account:",
-        accountNumber
-      );
-      const allWallets = await WalletModel.find(
-        {},
-        "bankDetails.accountNumber patientID"
-      );
-      console.log("Existing wallets:", allWallets);
+      console.error("[Payment Error] Wallet not found for checkout email:", email);
       return;
     }
 
@@ -300,27 +282,6 @@ const handleTransferFailed = async (data) => {
     console.log(`Transfer failure recorded for wallet ${wallet._id}`);
   } catch (error) {
     console.error("Error processing transfer failure:", error);
-  }
-};
-
-const handleDedicatedAccountUpdate = async (data) => {
-  try {
-    await WalletModel.findOneAndUpdate(
-      { patientID: data.customer.metadata.patientID },
-      {
-        $set: {
-          "bankDetails.accountNumber": data.account_number,
-          "bankDetails.bankName": data.bank.name,
-          virtualAccountId: data.id,
-          isActive: data.active,
-        },
-      }
-    );
-    console.log(
-      `Virtual account updated for patient ${data.customer.metadata.patientID}`
-    );
-  } catch (error) {
-    console.error("Error updating virtual account:", error);
   }
 };
 
