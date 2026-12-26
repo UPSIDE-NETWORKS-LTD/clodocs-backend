@@ -3,6 +3,7 @@ const WalletModel = require("../../payment/model/wallet_model");
 const TransactionModel = require("../transaction/model/transaction_model");
 const AppointmentModel = require("../../appointments/model/appointment_model");
 const DoctorModel = require("../../doctors/model/doctors_model");
+const PatientModel = require("../../patients/model/patient_model");
 const NotificationController = require("../../notifications/controller/notification_controller");
 const { getPaystackConfig } = require("../../../config/paystack_config");
 
@@ -173,12 +174,54 @@ const handlePaymentSuccess = async (data) => {
       return;
     }
 
-    const walletQuery = clodocsID
-      ? { clodocsID: String(clodocsID), email }
-      : { email };
-    const wallet = await WalletModel.findOne(walletQuery);
+    let wallet = null;
+
+    if (email) {
+      wallet = await WalletModel.findOne({ email });
+    }
+
+    if (!wallet && clodocsID) {
+      wallet = await WalletModel.findOne({ clodocsID: String(clodocsID) });
+    }
+
+    // Wallets created before email was stored on the wallet must be resolved
+    // through the patient/doctor account email.
+    if (!wallet && email) {
+      const [patient, doctor] = await Promise.all([
+        PatientModel.findOne({ email }),
+        DoctorModel.findOne({ email }),
+      ]);
+      const account = patient || doctor;
+      if (account) {
+        wallet = await WalletModel.findOne({
+          $or: [
+            { clodocsID: account.clodocsID },
+            ...(patient ? [{ patientID: patient.patientID }] : []),
+          ],
+        });
+        if (wallet && !wallet.email) {
+          wallet.email = email;
+          await wallet.save();
+        }
+      }
+    }
     if (!wallet) {
       console.error("[Payment Error] Wallet not found for checkout email:", email);
+      return;
+    }
+
+    if (email && !wallet.email) {
+      wallet.email = email;
+      await wallet.save();
+    }
+
+    const existingTransaction = await TransactionModel.findOne({
+      reference: data.reference,
+    });
+    if (existingTransaction) {
+      console.log(
+        `[Payment] Reference ${data.reference} has already been processed`
+      );
       return;
     }
 
@@ -192,13 +235,18 @@ const handlePaymentSuccess = async (data) => {
     console.log(`[Payment] Amount to add: ₦${amountInNaira}`);
 
     // 4. CREATE TRANSACTION RECORD
+    if (!Number.isFinite(Number(data.amount)) || Number(data.amount) <= 0) {
+      console.error("[Payment Error] Invalid Paystack amount");
+      return;
+    }
+
     const transaction = new TransactionModel({
       walletID: wallet._id,
       type: "credit",
       amount: amountInNaira,
       reference: data.reference,
       description: `Payment from ${data.customer?.first_name || "customer"}`,
-      paymentMethod: "bank_transfer",
+      paymentMethod: "card",
       status: "completed",
       metadata: { paystackData: data },
     });
