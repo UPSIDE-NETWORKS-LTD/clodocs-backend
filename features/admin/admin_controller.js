@@ -95,17 +95,12 @@ const getPatients = async (req, res) => {
 };
 
 const updatePatient = async (req, res) => {
-  const allowed = [
-    "firstName",
-    "lastName",
-    "otherNames",
-    "phoneNumber",
-    "gender",
-  ];
-  const update = {};
-  for (const field of allowed) {
-    if (req.body[field] !== undefined) update[field] = req.body[field];
-  }
+  const update = { ...req.body };
+  delete update.password;
+  delete update._id;
+  delete update.__v;
+  delete update.createdAt;
+  delete update.updatedAt;
   const patient = await Patient.findByIdAndUpdate(req.params.id, update, {
     new: true,
     runValidators: true,
@@ -147,18 +142,12 @@ const getDoctors = async (req, res) => {
 };
 
 const updateDoctor = async (req, res) => {
-  const allowed = [
-    "firstName",
-    "lastName",
-    "otherNames",
-    "phoneNumber",
-    "gender",
-    "isApproved",
-  ];
-  const update = {};
-  for (const field of allowed) {
-    if (req.body[field] !== undefined) update[field] = req.body[field];
-  }
+  const update = { ...req.body };
+  delete update.password;
+  delete update._id;
+  delete update.__v;
+  delete update.createdAt;
+  delete update.updatedAt;
   const doctor = await Doctor.findByIdAndUpdate(req.params.id, update, {
     new: true,
     runValidators: true,
