@@ -103,7 +103,13 @@ const getPatientEmr = async (req, res) => {
       actorRole: "patient",
       action: "patient_view",
     });
-    return res.status(200).json({ title: "Success", emr });
+    return res.status(200).json({
+      title: "Success",
+      emr,
+      accessGranted: true,
+      canEdit: true,
+      accessSource: "patient_grant",
+    });
   } catch (error) {
     return sendError(res, error);
   }
