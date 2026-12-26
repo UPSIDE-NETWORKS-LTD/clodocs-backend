@@ -2,6 +2,7 @@ const axios = require("axios");
 const Patient = require("../../patients/model/patient_model");
 const DoctorModel = require("../../doctors/model/doctors_model");
 const WalletModel = require("../model/wallet_model");
+const { getPaystackConfig } = require("../../../config/paystack_config");
 
 const url = "https://api.paystack.co/transaction/initialize";
 
@@ -10,7 +11,7 @@ const chargeCardService = async (email, amount, metadata) => {
 
   const headers = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET}`,
+    Authorization: `Bearer ${getPaystackConfig().secretKey}`,
   };
 
   const data = {
@@ -77,7 +78,7 @@ const chargeCard = async (req, res) => {
     if (!account?.email) {
       return res.status(404).json({ message: "Account email not found" });
     }
-    const secret = process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET;
+    const secret = getPaystackConfig().secretKey;
     if (!secret) {
       return res.status(500).json({ message: "Paystack secret key is not configured" });
     }
@@ -162,9 +163,26 @@ const getDoctorWallet = async (req, res) => {
     });
   }
 };
+
+const getPaystackPublicConfig = (_req, res) => {
+  try {
+    const { publicKey } = getPaystackConfig();
+    return res.status(200).json({
+      title: "Success",
+      data: { publicKey },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      title: "Paystack Configuration Error",
+      message: error.message,
+    });
+  }
+};
+
 module.exports = {
   chargeCard,
   getPatientWallet,
   getDoctorWallet,
   chargeCardService,
+  getPaystackPublicConfig,
 };

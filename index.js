@@ -1,3 +1,5 @@
+require("dotenv").config();
+
 const express = require("express");
 const cors = require("cors");
 const http = require("http");
@@ -24,8 +26,6 @@ const {
   AppointmentChatMessage,
 } = require("./features/chat/appointment_chat_model");
 const AppointmentModel = require("./features/appointments/model/appointment_model");
-require("dotenv").config();
-
 const app = express();
 const PORT = process.env.PORT || 1200;
 const allowedOrigins = (process.env.CORS_ORIGINS || "https://clodocs.com")

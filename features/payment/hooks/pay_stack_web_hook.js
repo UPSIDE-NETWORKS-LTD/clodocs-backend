@@ -4,11 +4,12 @@ const TransactionModel = require("../transaction/model/transaction_model");
 const AppointmentModel = require("../../appointments/model/appointment_model");
 const DoctorModel = require("../../doctors/model/doctors_model");
 const NotificationController = require("../../notifications/controller/notification_controller");
+const { getPaystackConfig } = require("../../../config/paystack_config");
 
 const processPaystackWebhook = async (req, res) => {
   try {
     // Validate Paystack signature
-    const secret = process.env.PAYSTACK_SECRET_KEY || process.env.PAY_STACK_SECRET;
+    const secret = getPaystackConfig().secretKey;
     const rawBody = req.rawBody || JSON.stringify(req.body);
     const hash = crypto
       .createHmac("sha512", secret)

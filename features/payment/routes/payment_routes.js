@@ -3,6 +3,7 @@ const PaymentController = require("../controller/payment_controller");
 const patientAccessTokenValidator = require("../../../middleware/patient_access_token_validator");
 const DoctorAccessTokenValidator = require("../../../middleware/access_token_validator");
 
+router.get("/paystack-public-config", PaymentController.getPaystackPublicConfig);
 router.post(
   "/charge-card",
   patientAccessTokenValidator,
