@@ -7,6 +7,8 @@ const PatientModel = require("../../patients/model/patient_model");
 const NotificationController = require("../../notifications/controller/notification_controller");
 const { getPaystackConfig } = require("../../../config/paystack_config");
 
+const APPOINTMENT_SERVICE_FEE_NAIRA = 100;
+
 const ensureCompanyWallet = async () => {
   let companyWallet = await WalletModel.findOne({
     patientID: "CLODOCS_COMPANY",
@@ -188,10 +190,34 @@ const handlePaymentSuccess = async (data) => {
         type: "credit",
         amount: 100,
         reference: `${data.reference}-service-fee`,
-        description: "Clodocs appointment service fee",
+        description: "Clodocs appointment service fee (card)",
         paymentMethod: "card",
         metadata: { appointmentID, sourceReference: data.reference },
       });
+
+      const consultationAmount =
+        Number(data.amount) / 100 - APPOINTMENT_SERVICE_FEE_NAIRA;
+      const doctorWallet = await WalletModel.findOne({
+        clodocsID: appointment.doctor.clodocsID,
+      });
+      if (doctorWallet && consultationAmount > 0) {
+        await WalletModel.findByIdAndUpdate(doctorWallet._id, {
+          $inc: { balance: consultationAmount },
+          lastTransactionDate: new Date(),
+        });
+        await TransactionModel.create({
+          walletID: doctorWallet._id,
+          type: "credit",
+          amount: consultationAmount,
+          reference: `${data.reference}-doctor`,
+          description: "Appointment consultation payment",
+          paymentMethod: "card",
+          metadata: {
+            appointmentID,
+            doctorClodocsID: appointment.doctor.clodocsID,
+          },
+        });
+      }
 
       appointment.status = "upcoming";
       await appointment.save();

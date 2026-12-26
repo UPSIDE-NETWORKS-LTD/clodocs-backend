@@ -22,6 +22,7 @@ const pharmacyRouter = require("./features/trades/phamarcy/routes/phamarcy_route
 const drugsRouter = require("./features/trades/drugs/routes/drugs_route");
 const appointmentChatRouter = require("./features/chat/appointment_chat_routes");
 const initializeAppointmentChat = require("./features/chat/appointment_chat_socket");
+const adminRouter = require("./features/admin/admin_routes");
 const {
   AppointmentChatMessage,
 } = require("./features/chat/appointment_chat_model");
@@ -76,6 +77,7 @@ app.use("/api/v1/clodocs/transactions", transactionRouter);
 app.use("/api/v1/clodocs/pharmacy", pharmacyRouter);
 app.use("/api/v1/clodocs/drugs", drugsRouter);
 app.use("/api/v1/clodocs/api_key", ClobotAPIKeyRoute);
+app.use("/api/v1/clodocs/admin", adminRouter);
 
 const server = http.createServer(app);
 const io = new Server(server, {

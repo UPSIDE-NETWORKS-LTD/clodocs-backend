@@ -290,9 +290,25 @@ const bookAppointment = async (req, res) => {
           amount: APPOINTMENT_SERVICE_FEE_NAIRA,
           reference: `appointment-${appointmentID}-service-fee`,
           description: "Clodocs appointment service fee",
-          paymentMethod: "other",
+          paymentMethod: "wallet",
           metadata: { appointmentID },
         });
+        const doctorWallet = await Wallet.findOne({
+          clodocsID: doctor.clodocsID,
+        });
+        if (doctorWallet) {
+          doctorWallet.balance += appointmentFee;
+          await doctorWallet.save();
+          await TransactionModel.create({
+            walletID: doctorWallet._id,
+            type: "credit",
+            amount: appointmentFee,
+            reference: `appointment-${appointmentID}-doctor-wallet`,
+            description: "Appointment consultation payment",
+            paymentMethod: "wallet",
+            metadata: { appointmentID, doctorClodocsID: doctor.clodocsID },
+          });
+        }
       } catch (error) {
         newAppointment.status = "cancelled";
         newAppointment.slotReservationKey = undefined;

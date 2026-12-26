@@ -35,7 +35,7 @@ const transactionSchema = new mongoose.Schema({
   description: String,
   paymentMethod: {
     type: String,
-    enum: ["bank_transfer", "card", "virtual_account", "other"],
+    enum: ["bank_transfer", "card", "virtual_account", "wallet", "other"],
     default: "bank_transfer",
   },
   metadata: mongoose.Schema.Types.Mixed,
