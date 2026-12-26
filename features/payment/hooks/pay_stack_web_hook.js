@@ -7,6 +7,22 @@ const PatientModel = require("../../patients/model/patient_model");
 const NotificationController = require("../../notifications/controller/notification_controller");
 const { getPaystackConfig } = require("../../../config/paystack_config");
 
+const ensureCompanyWallet = async () => {
+  let companyWallet = await WalletModel.findOne({
+    patientID: "CLODOCS_COMPANY",
+  });
+  if (!companyWallet) {
+    companyWallet = await WalletModel.create({
+      patientID: "CLODOCS_COMPANY",
+      clodocsID: "CLODOCS_COMPANY",
+      accountType: "company",
+      balance: 0,
+      currency: "NGN",
+    });
+  }
+  return companyWallet;
+};
+
 const processPaystackWebhook = async (req, res) => {
   try {
     // Validate Paystack signature
@@ -136,6 +152,46 @@ const handlePaymentSuccess = async (data) => {
         );
         return;
       }
+
+      const existingTransaction = await TransactionModel.findOne({
+        reference: data.reference,
+      });
+      if (existingTransaction) {
+        console.log(
+          `[Appointment Payment] Reference ${data.reference} already processed`
+        );
+        return;
+      }
+
+      const patientWallet = await WalletModel.findOne({
+        patientID: appointment.patient.patientID,
+      });
+      if (patientWallet) {
+        await TransactionModel.create({
+          walletID: patientWallet._id,
+          type: "debit",
+          amount: data.amount / 100,
+          reference: data.reference,
+          description: "Appointment card payment",
+          paymentMethod: "card",
+          metadata: { paystackData: data, appointmentID, serviceFee: 100 },
+        });
+      }
+
+      const companyWallet = await ensureCompanyWallet();
+      await WalletModel.findByIdAndUpdate(companyWallet._id, {
+        $inc: { balance: 100 },
+        lastTransactionDate: new Date(),
+      });
+      await TransactionModel.create({
+        walletID: companyWallet._id,
+        type: "credit",
+        amount: 100,
+        reference: `${data.reference}-service-fee`,
+        description: "Clodocs appointment service fee",
+        paymentMethod: "card",
+        metadata: { appointmentID, sourceReference: data.reference },
+      });
 
       appointment.status = "upcoming";
       await appointment.save();

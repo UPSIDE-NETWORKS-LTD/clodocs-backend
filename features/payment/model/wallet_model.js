@@ -17,6 +17,11 @@ const walletSchema = new mongoose.Schema({
     trim: true,
     lowercase: true,
   },
+  accountType: {
+    type: String,
+    enum: ["patient", "doctor", "company"],
+    default: "patient",
+  },
   patientID: {
     type: String,
     required: true,

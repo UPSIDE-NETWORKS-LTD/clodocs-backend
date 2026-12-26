@@ -6,6 +6,25 @@ const PatientNotificationModel = require("../../notifications/model/notification
 const Mailer = require("../../../config/mailer_config");
 const Wallet = require("../../payment/model/wallet_model");
 const paymentController = require("../../payment/controller/payment_controller");
+const TransactionModel = require("../../payment/transaction/model/transaction_model");
+
+const APPOINTMENT_SERVICE_FEE_NAIRA = 100;
+
+const ensureCompanyWallet = async () => {
+  let companyWallet = await Wallet.findOne({
+    patientID: "CLODOCS_COMPANY",
+  });
+  if (!companyWallet) {
+    companyWallet = await Wallet.create({
+      patientID: "CLODOCS_COMPANY",
+      clodocsID: "CLODOCS_COMPANY",
+      accountType: "company",
+      balance: 0,
+      currency: "NGN",
+    });
+  }
+  return companyWallet;
+};
 const {
   findAppointmentConflict,
   getDoctorAppointmentSlots,
@@ -126,7 +145,12 @@ const bookAppointment = async (req, res) => {
         message: "paymentMethod must be DEMO, BALANCE, or CARD.",
       });
     }
-    const amountInKobo = Math.round((Number(charges) || 0) * 100);
+    const appointmentFee = Number(charges);
+    const totalAppointmentAmount =
+      paymentMethod === "DEMO"
+        ? 0
+        : appointmentFee + APPOINTMENT_SERVICE_FEE_NAIRA;
+    const amountInKobo = Math.round(totalAppointmentAmount * 100);
 
     const durationMinutes = getAppointmentDurationMinutes(
       appointmentDate,
@@ -169,7 +193,7 @@ const bookAppointment = async (req, res) => {
       if (!patientWallet) {
         return res.status(404).json({ message: "Wallet not found for this patient" });
       }
-      if (patientWallet.balance < Number(charges)) {
+      if (patientWallet.balance < totalAppointmentAmount) {
         return res.status(400).json({
           title: "Insufficient Funds",
           message: "Your wallet balance is too low for this transaction.",
@@ -216,7 +240,8 @@ const bookAppointment = async (req, res) => {
       pasExperience,
       medicalUploads,
       status: paymentMethod === "DEMO" ? "upcoming" : "pending_payment",
-      paymentAmount: paymentMethod === "CARD" ? amountInKobo : undefined,
+      paymentAmount:
+        paymentMethod === "CARD" ? amountInKobo : undefined,
       isMe: isBookingForSelf,
       isPhysical,
     });
@@ -246,7 +271,28 @@ const bookAppointment = async (req, res) => {
       });
     } else if (paymentMethod === "BALANCE") {
       try {
-        await patientWallet.withdraw(Number(charges));
+        await patientWallet.withdraw(totalAppointmentAmount);
+        const companyWallet = await ensureCompanyWallet();
+        companyWallet.balance += APPOINTMENT_SERVICE_FEE_NAIRA;
+        await companyWallet.save();
+        await TransactionModel.create({
+          walletID: patientWallet._id,
+          type: "debit",
+          amount: totalAppointmentAmount,
+          reference: `appointment-${appointmentID}-wallet`,
+          description: `Appointment payment (includes ₦${APPOINTMENT_SERVICE_FEE_NAIRA} service fee)`,
+          paymentMethod: "other",
+          metadata: { appointmentID, serviceFee: APPOINTMENT_SERVICE_FEE_NAIRA },
+        });
+        await TransactionModel.create({
+          walletID: companyWallet._id,
+          type: "credit",
+          amount: APPOINTMENT_SERVICE_FEE_NAIRA,
+          reference: `appointment-${appointmentID}-service-fee`,
+          description: "Clodocs appointment service fee",
+          paymentMethod: "other",
+          metadata: { appointmentID },
+        });
       } catch (error) {
         newAppointment.status = "cancelled";
         newAppointment.slotReservationKey = undefined;
@@ -281,7 +327,12 @@ const bookAppointment = async (req, res) => {
         paymentResult = await paymentController.chargeCardService(
           patient.email,
           amountInKobo,
-          { appointmentID }
+          {
+            appointmentID,
+            clodocsID: patient.clodocsID,
+            purpose: "appointment_payment",
+            serviceFee: APPOINTMENT_SERVICE_FEE_NAIRA,
+          }
         );
       } catch (error) {
         newAppointment.status = "cancelled";
