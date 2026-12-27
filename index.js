@@ -29,26 +29,14 @@ const {
 const AppointmentModel = require("./features/appointments/model/appointment_model");
 const app = express();
 const PORT = process.env.PORT || 1200;
-const allowedOrigins = (process.env.CORS_ORIGINS || "https://clodocs.com")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-const corsOrigin = (origin, callback) => {
-  const isLocalOrigin =
-    typeof origin === "string" &&
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
-  if (!origin || allowedOrigins.includes(origin) || isLocalOrigin) {
-    return callback(null, true);
-  }
-  return callback(new Error("Origin is not allowed by CORS."));
-};
 
+
+// Public API: allow admin and client applications hosted on any origin.
 app.use(
   cors({
-    origin: corsOrigin,
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    origin: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "x-access-token"],
-    credentials: true,
   }),
 );
 
@@ -82,9 +70,8 @@ app.use("/api/v1/clodocs/admin", adminRouter);
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: corsOrigin,
+    origin: true,
     methods: ["GET", "POST"],
-    credentials: true,
   },
 });
 app.set("io", io);
